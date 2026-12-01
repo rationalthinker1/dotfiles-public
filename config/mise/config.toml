@@ -32,7 +32,7 @@
 ASDF_VIM_CONFIG = "--with-tlib=ncurses --with-compiledby=mise --enable-multibyte --enable-cscope --enable-terminal --enable-python3interp --with-python3-command=/usr/bin/python3 --enable-fail-if-missing --enable-gui=no --without-x"
 
 [tools]
-node = "lts"
+node = "24.21.0"
 python = "latest"
 rust = "latest"
 uv = "latest"
