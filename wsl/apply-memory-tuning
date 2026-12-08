@@ -1,0 +1,53 @@
+#!/usr/bin/env zsh
+# ==============================================================================
+# wsl/apply-memory-tuning — install the WSL memory sysctls and quiet wsl-pro
+#
+#   sudo ~/.dotfiles/wsl/apply-memory-tuning
+#
+# Idempotent: re-running reinstalls the same file, re-applies it, and compacts memory once.
+#   1. wsl/sysctl-memory.conf → /etc/sysctl.d/90-wsl-memory.conf, applied immediately
+#   2. one-off compaction, so the reserve exists now rather than after the next stall
+#   3. wsl-pro.service disabled + masked: without the Ubuntu Pro agent on Windows it fails
+#      and restarts all day (958 failed connects / 57 restarts in two days, 2026-12-03).
+#      Undo with: sudo systemctl unmask wsl-pro.service
+# Prints the values and the count of free order>=7 blocks before and after.
+# ==============================================================================
+
+emulate -L zsh
+setopt err_exit pipe_fail
+
+if (( EUID != 0 )); then
+    print -u2 "✗ run with sudo: sudo ${0:A}"
+    return 1
+fi
+if [[ -z "${WSL_DISTRO_NAME:-}" ]] && ! grep -qi microsoft /proc/version; then
+    print -u2 "✗ not a WSL kernel — these values are tuned for the WSL VM"
+    return 1
+fi
+
+local here="${0:A:h}"
+local -a keys=(vm.min_free_kbytes vm.compaction_proactiveness vm.swappiness)
+
+function report() {
+    local key
+    print "── ${1}"
+    for key in "${keys[@]}"; do
+        printf '  %-28s %s\n' "${key}" "$(sysctl -n "${key}")"
+    done
+    printf '  %-28s %s\n' 'free order>=7 blocks' \
+        "$(awk '{ for (i = 12; i <= NF; i++) total += $i } END { print total }' /proc/buddyinfo)"
+}
+
+report before
+install -m 0644 -o root -g root "${here}/sysctl-memory.conf" /etc/sysctl.d/90-wsl-memory.conf
+sysctl -q -p /etc/sysctl.d/90-wsl-memory.conf
+print 1 > /proc/sys/vm/compact_memory
+
+if systemctl list-unit-files wsl-pro.service >/dev/null 2>&1; then
+    systemctl disable --now wsl-pro.service >/dev/null 2>&1 || true
+    systemctl mask wsl-pro.service >/dev/null 2>&1 || true
+fi
+
+report after
+print "  wsl-pro.service: $(systemctl is-enabled wsl-pro.service 2>&1)"
+print "✓ /etc/sysctl.d/90-wsl-memory.conf installed (persists across WSL restarts)"

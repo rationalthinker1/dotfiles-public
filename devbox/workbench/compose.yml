@@ -1,0 +1,45 @@
+# devbox workbench — started by `devbox.ps1 up` (Windows) or:
+#   DEVBOX_HOME=… docker compose -f devbox/workbench/compose.yml up -d --build
+#
+# Every host path comes from DEVBOX_HOME, the per-laptop dev home that setup.ps1 creates on
+# the Dev Drive. Nothing here names a machine, a user or a drive letter.
+name: devbox
+
+services:
+  workbench:
+    build: .
+    image: devbox-workbench:latest
+    container_name: devbox-workbench
+    init: true
+    restart: unless-stopped
+    environment:
+      TZ: America/Toronto
+      CLAUDE_CONFIG_DIR: /home/dev/.config/claude
+      CODEX_HOME: /home/dev/.config/codex
+      DEVBOX_MISE_TOOLS: node npm
+    volumes:
+      - ${DEVBOX_HOME:?DEVBOX_HOME is not set — run devbox/windows/setup.ps1}/Projects:/home/dev/Projects
+      - ${DEVBOX_HOME}/.dotfiles:/home/dev/.dotfiles
+      - ${DEVBOX_HOME}/.config/claude:/home/dev/.config/claude
+      - ${DEVBOX_HOME}/.config/codex:/home/dev/.config/codex
+      - ${DEVBOX_HOME}/.config/git/identity.gitconfig:/home/dev/.config/git/identity.gitconfig:ro
+      # Copied into ~/.ssh with real permissions by container/install.sh (see there).
+      - ${DEVBOX_HOME}/.ssh:/home/dev/.ssh-host:ro
+      # Toolchains and caches live in the VM's own disk: fast, and never on the Dev Drive.
+      - mise-data:/home/dev/.local/share/mise
+      - zinit-data:/home/dev/.local/share/zinit
+      - cache:/home/dev/.cache
+    networks:
+      - devbox
+
+volumes:
+  mise-data:
+  zinit-data:
+  cache:
+
+# Shared with project stacks (portal joins it as external) so containers reach each other by
+# name. setup.ps1 / devbox.ps1 create it, so start order between stacks does not matter.
+networks:
+  devbox:
+    name: devbox
+    external: true

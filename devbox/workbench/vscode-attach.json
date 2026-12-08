@@ -1,0 +1,20 @@
+{
+	"remoteUser": "dev",
+	"workspaceFolder": "/home/dev/Projects",
+	"remoteEnv": {
+		"CLAUDE_CONFIG_DIR": "/home/dev/.config/claude",
+		"CODEX_HOME": "/home/dev/.config/codex"
+	},
+	"settings": {
+		"terminal.integrated.defaultProfile.linux": "zsh",
+		"typescript.tsserver.useSyntaxServer": "never",
+		"telemetry.telemetryLevel": "off"
+	},
+	"extensions": [
+		"anthropic.claude-code",
+		"dbaeumer.vscode-eslint",
+		"esbenp.prettier-vscode",
+		"oxc.oxc-vscode",
+		"editorconfig.editorconfig"
+	]
+}
