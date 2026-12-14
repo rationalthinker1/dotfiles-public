@@ -204,11 +204,38 @@ function Get-ToolInitScript {
     # A failed generator's partial output must not be cached as the tool's init script.
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($generated)) { return $null }
 
+    # Nor may output that does not parse. A cache hit is never re-checked (parsing every
+    # cached script costs ~70 ms per start), so a broken file written here would fail on
+    # every start until the tool binary changed. Checking once, at write time, is cheap.
+    $parseErrors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseInput($generated, [ref]$null, [ref]$parseErrors)
+    if ($parseErrors) {
+        Write-Warning "dotfiles: '${Name}' init script does not parse ($($parseErrors[0].Message)); not cached."
+        return $null
+    }
+
     # Only now drop stale generations, so a failed run above costs no working cache entry.
+    # Never the current key: a shell starting alongside this one may already have published
+    # it and be dot-sourcing it right now.
     Get-ChildItem -Path $cacheDir -Filter "${Name}-*.ps1" -ErrorAction SilentlyContinue |
+        Where-Object FullName -ne $cacheFile |
         Remove-Item -Force -ErrorAction SilentlyContinue
 
-    Set-Content -Path $cacheFile -Value $generated -Encoding UTF8
+    # Write a per-process temp file and rename it into place. Shells that start together
+    # (Windows Terminal restoring tabs) all miss the cache and all regenerate; with
+    # Set-Content straight onto the shared path, gh's cache once came out as a partial copy
+    # with a whole second copy spliced into it: "Missing closing '}'" on every start. A
+    # rename is atomic, so readers see a complete file or none. The .tmp suffix keeps it
+    # out of the *.ps1 cleanup above.
+    $tempFile = Join-Path $cacheDir "${key}.${PID}.tmp"
+    Set-Content -LiteralPath $tempFile -Value $generated -Encoding UTF8
+    try {
+        Move-Item -LiteralPath $tempFile -Destination $cacheFile -Force -ErrorAction Stop
+    } catch {
+        # Another shell published this key first and holds it open; its copy is just as good.
+        Remove-Item -LiteralPath $tempFile -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path -LiteralPath $cacheFile)) { return $null }
+    }
     return $cacheFile
 }
 

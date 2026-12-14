@@ -158,7 +158,13 @@ fi
 # 🕓 History configuration
 HISTSIZE=10000000
 SAVEHIST="${HISTSIZE}"
-HISTFILE="${ZDOTDIR}/.zsh_history"
+HISTFILE="${XDG_STATE_HOME}/zsh/history"
+# A dotfiles pull can land before install.sh has migrated the existing history.
+if [[ ! -e "${HISTFILE}" && -f "${ZDOTDIR}/.zsh_history" ]]; then
+    HISTFILE="${ZDOTDIR}/.zsh_history"
+elif [[ ! -d "${XDG_STATE_HOME}/zsh" ]]; then
+    (umask 077; mkdir -p "${XDG_STATE_HOME}/zsh") || HISTFILE="${ZDOTDIR}/.zsh_history"
+fi
 WORDCHARS=''  # Fix weird behavior with word movement (https://github.com/ohmyzsh/ohmyzsh/issues/5108)
 
 # 📖 Zsh options (behavior tweaks)

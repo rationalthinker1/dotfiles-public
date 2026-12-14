@@ -20,10 +20,10 @@ log_test() {
 
     if [[ "$status" == "PASS" ]]; then
         echo -e "${GREEN}✓ PASS${NC}: $test_name"
-        ((PASS++))
+        ((++PASS))
     else
         echo -e "${RED}✗ FAIL${NC}: $test_name${details:+ - $details}"
-        ((FAIL++))
+        ((++FAIL))
     fi
 }
 
@@ -76,7 +76,7 @@ check_system_packages() {
     done
 }
 
-# 5. Check symlinks (17 total)
+# 5. Check symlinks
 check_symlinks() {
     local expected_links=(
         "$HOME/.zshrc"
@@ -113,6 +113,14 @@ check_symlinks() {
             log_test "Symlink: $link_name" "FAIL" "does not exist"
         fi
     done
+
+    local codex_link="${CODEX_HOME:-${HOME}/.config/codex}/AGENTS.md"
+    local codex_source="${HOME}/.dotfiles/config/codex/AGENTS.md"
+    if [[ -L "$codex_link" && "$codex_link" -ef "$codex_source" ]]; then
+        log_test "Symlink: Codex AGENTS.md" "PASS"
+    else
+        log_test "Symlink: Codex AGENTS.md" "FAIL" "$codex_link must be a symlink to $codex_source"
+    fi
 }
 
 # 6. Check log file exists and has success indicators

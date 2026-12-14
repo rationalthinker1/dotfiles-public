@@ -58,6 +58,7 @@ typeset -gA XDG_AUDIT_DECLARED=(
     CARGO_HOME                    '.cargo'
     CLAUDE_CONFIG_DIR             '.claude'
     CODEX_HOME                    '.codex'
+    COPILOT_HOME                  '.copilot'
     GNUPGHOME                     '.gnupg'
     PASSWORD_STORE_DIR            '.password-store'
     YARN_CACHE_FOLDER             '.yarn'
@@ -65,7 +66,8 @@ typeset -gA XDG_AUDIT_DECLARED=(
     PNPM_HOME                     '.pnpm'
     KERAS_HOME                    '.keras'
     PARALLEL_HOME                 '.parallel'
-    npm_config_cache              '.npm'
+    NPM_CONFIG_CACHE              '.npm'
+    HISTFILE                      '.bash_history'
     AWS_CONFIG_FILE               '.aws'
     DOTNET_CLI_HOME               '.dotnet'
     OLLAMA_MODELS                 '.ollama'
@@ -87,6 +89,7 @@ typeset -gA XDG_AUDIT_AVAILABLE=(
     '.terraform.d'        'TF_CLI_CONFIG_FILE'
     '.kube'               'KUBECONFIG'
     '.android'            'ANDROID_USER_HOME'
+    '.copilot'            'COPILOT_HOME'
     '.gnome'              '(none — desktop session state)'
 )
 
@@ -121,7 +124,7 @@ typeset -gA XDG_AUDIT_PARTIAL=(
 # files and kernel-written markers never can.
 typeset -ga XDG_AUDIT_IGNORE=(
     # Hardcoded by the program, no override exists
-    '.bashrc' '.bash_logout' '.bash_history' '.bash_profile' '.profile'
+    '.bashrc' '.bash_logout' '.bash_profile' '.profile'
     '.vim' '.vimrc' '.gitconfig' '.gitignore' '.lesshst' '.yarnrc' '.Xresources'
     '.Xauthority' '.ICEauthority' '.gtkrc-2.0' '.dbus' '.gnome'
     # Written by the system or the session, not by a user-configurable tool
@@ -138,7 +141,7 @@ typeset -ga XDG_AUDIT_IGNORE=(
     # AI/dev CLIs that hardcode a dotdir. Several DO read an env var (CLAUDE_CONFIG_DIR,
     # CODEX_HOME) and those are in XDG_AUDIT_DECLARED instead; the ones here have none as
     # of this writing. Recheck on a major version bump rather than assuming it is permanent.
-    '.claude.json' '.codegraph' '.copilot' '.gemini' '.graft' '.kimi' '.kimi-code'
+    '.claude.json' '.codegraph' '.gemini' '.graft' '.kimi' '.kimi-code'
     '.ws-devtools' '.supabase' '.unsloth' '.ollama-history'
     # Hand-made backups: yours, not a tool's, so not this report's business
     '.aws.bak' '.rustup.bak' '.docker.bak' '.wget-hsts.bak'
@@ -197,9 +200,9 @@ function xdg_audit::usage() {
 # twin lacks. Anything else is DIVERGENT — two live copies needing a human — and calling
 # that "safe to remove" is the one failure mode here that destroys data.
 function xdg_audit::classify() {
-    local var="${1}" legacy="${2}"
-    local target="${(P)var}"
+    local target="${1}" legacy="${2}"
     [[ -n "${target}" ]] || return 1
+    [[ "${legacy}" -ef "${target}" ]] && return 1
 
     [[ -e "${target}" ]] || { print -r -- "incomplete"; return 0 }
 
@@ -275,8 +278,16 @@ function xdg_audit() {
         # relocate part of what the tool writes, so "safe to remove" would be false and would
         # take the uncovered remainder (~/.aws/cli, the SSO cache) with it.
         (( ${+XDG_AUDIT_PARTIAL[${legacy}]} )) && continue
-        klass="$(xdg_audit::classify "${var}" "${hpath}")" || continue
         target="${(P)var}"
+        # The current shell's HISTFILE belongs to Zsh. Bash loads config/bash/xdg.sh.
+        if [[ "${legacy}" == '.bash_history' ]]; then
+            var='HISTFILE (Bash)'
+            target="${XDG_STATE_HOME:-${HOME}/.local/state}/bash/history"
+        elif [[ "${legacy}" == '.npm' && -n "${npm_config_cache:-}" ]]; then
+            var='npm_config_cache'
+            target="${npm_config_cache}"
+        fi
+        klass="$(xdg_audit::classify "${target}" "${hpath}")" || continue
         case "${klass}" in
             (stale)     f_stale+=( "${legacy}|${var}|${target}" ) ;;
             (divergent) f_divergent+=( "${legacy}|${var}|${target}" ) ;;
@@ -372,6 +383,14 @@ function xdg_audit() {
                 printf '    %-24s %-22s → %s (missing)\n' "~/${entry%%|*}" "${rest%%|*}" "${rest#*|}"
             done
             print -r -- "    → the legacy path is still the only copy; move it, or unset the variable"
+        fi
+
+        if (( ${#f_available} )); then
+            print -r -- "  available (relocation supported, variable unset):"
+            for entry in "${(o)f_available[@]}"; do
+                printf '    %-24s %s\n' "~/${entry%%|*}" "${entry#*|}"
+            done
+            print -r -- "    → move existing data before pointing the variable at its XDG location"
         fi
 
         if (( ${#f_unclassified} )); then

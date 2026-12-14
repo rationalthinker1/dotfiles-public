@@ -59,6 +59,10 @@ export BUN_INSTALL="${XDG_CONFIG_HOME}/bun"
 export PNPM_HOME="${XDG_CONFIG_HOME}/pnpm"
 export CLAUDE_CONFIG_DIR="${XDG_CONFIG_HOME}/claude"
 export CODEX_HOME="${XDG_CONFIG_HOME}/codex"
+# Keep using an existing legacy Copilot installation until it has been migrated.
+if [[ ! -d "${HOME}/.copilot" || -f "${XDG_CONFIG_HOME}/copilot/config.json" || -f "${XDG_CONFIG_HOME}/copilot/settings.json" ]]; then
+    export COPILOT_HOME="${COPILOT_HOME:-${XDG_CONFIG_HOME}/copilot}"
+fi
 # grok (xAI CLI) keeps its binary, completions and sessions under this directory. Its own
 # installer defaults to ~/.grok; GROK_HOME relocates it. Moving it is a one-time
 # `mv ~/.grok "${GROK_HOME}"`, and until then `grok` is not on PATH (the dead-entry filter

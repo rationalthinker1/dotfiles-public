@@ -390,6 +390,7 @@ declare -A SHARED_LINKS=(
     [.vim]="${HOME}/.vim"
     [config/.aws]="${XDG_CONFIG_HOME:-${HOME}/.config}/.aws"
     [config/atuin]="${XDG_CONFIG_HOME:-${HOME}/.config}/atuin"
+    [config/bash/xdg.sh]="${XDG_CONFIG_HOME}/bash/xdg.sh"
     [config/zsh]="${XDG_CONFIG_HOME:-${HOME}/.config}/zsh"
     [config/ranger]="${XDG_CONFIG_HOME:-${HOME}/.config}/ranger"
     [config/sheldon]="${XDG_CONFIG_HOME:-${HOME}/.config}/sheldon"
@@ -419,6 +420,9 @@ declare -A SHARED_LINKS=(
     [config/claude/agents]="${CLAUDE_CONFIG_DIR}/agents"
     [config/claude/skills]="${CLAUDE_CONFIG_DIR}/skills"
     [config/claude/CLAUDE.md]="${CLAUDE_CONFIG_DIR}/CLAUDE.md"
+    [config/codex/AGENTS.md]="${CODEX_HOME:-${XDG_CONFIG_HOME}/codex}/AGENTS.md"
+    [config/codex/skills/commit]="${CODEX_HOME:-${XDG_CONFIG_HOME}/codex}/skills/commit"
+    [config/codex/skills/elar]="${CODEX_HOME:-${XDG_CONFIG_HOME}/codex}/skills/elar"
     [config/password-store]="${PASSWORD_STORE_DIR}"
     [scripts/memwatch]="${HOME}/.local/bin/memwatch"
 )
@@ -930,7 +934,7 @@ migrate_to_xdg() {
     local old="${1}" new="${2}"
     # Symlinked old paths belong to a previous symlink scheme — leave them alone
     [[ -L "${old}" || ! -e "${old}" ]] && return 0
-    if [[ -e "${new}" ]]; then
+    if [[ -e "${new}" || -L "${new}" ]]; then
         echo "⚠ Skipped ${old} — ${new} already exists, reconcile manually"
         return 0
     fi
@@ -955,8 +959,18 @@ migrate_to_xdg "${HOME}/go"              "${XDG_DATA_HOME:-${HOME}/.local/share}
 # Relocations added after an xdg-audit pass. Targets must match the exports in
 # config/zsh/.zshenv exactly — a variable pointing somewhere the data was never moved to is
 # worse than no variable at all, because the tool then silently starts from empty.
+migrate_to_xdg "${HOME}/.copilot"            "${COPILOT_HOME:-${XDG_CONFIG_HOME}/copilot}"
 migrate_to_xdg "${HOME}/.node_repl_history" "${XDG_STATE_HOME:-${HOME}/.local/state}/node_repl_history"
 migrate_to_xdg "${HOME}/.python_history"    "${XDG_STATE_HOME:-${HOME}/.local/state}/python_history"
+xdg_state_home="${XDG_STATE_HOME:-${HOME}/.local/state}"
+(
+    umask 077
+    migrate_to_xdg "${HOME}/.bash_history"        "${xdg_state_home}/bash/history"
+    migrate_to_xdg "${ZDOTDIR}/.zsh_history"       "${xdg_state_home}/zsh/history"
+    migrate_to_xdg "${DOTFILES_ROOT}/config/zsh/.zsh_history" "${xdg_state_home}/zsh/history"
+    migrate_to_xdg "${HOME}/.wget-hsts"            "${xdg_state_home}/wget/hsts"
+    ensure_dir "${xdg_state_home}/wget"
+)
 # Note the trailing /.dotnet: DOTNET_CLI_HOME is a HOME substitute and the CLI creates its
 # own .dotnet folder inside it, so the data belongs one level deeper than the variable.
 #
@@ -992,11 +1006,12 @@ if [[ ! -d "${GNUPGHOME}" ]]; then
     echo "✓ Created GNUPGHOME at ${GNUPGHOME}"
 fi
 
-# wget aborts every invocation if WGETRC (set in config/zsh/.zshenv) points to a missing file
-if [[ ! -f "${XDG_CONFIG_HOME}/wget/wgetrc" ]]; then
-    ensure_dir "${XDG_CONFIG_HOME}/wget"
-    touch "${XDG_CONFIG_HOME}/wget/wgetrc"
-    echo "✓ Created empty wgetrc at ${XDG_CONFIG_HOME}/wget/wgetrc"
+# Wget expects a literal path in wgetrc and aborts when WGETRC names a missing file.
+wgetrc="${XDG_CONFIG_HOME}/wget/wgetrc"
+ensure_dir "${XDG_CONFIG_HOME}/wget"
+if [[ ! -f "${wgetrc}" ]] || ! grep -qiE '^[[:space:]]*hsts[-_]?file[[:space:]]*=' "${wgetrc}"; then
+    printf '\nhsts_file = %s\n' "${xdg_state_home}/wget/hsts" >> "${wgetrc}"
+    echo "✓ Configured Wget HSTS state in ${wgetrc}"
 fi
 
 # Compose the active link set: SHARED_LINKS plus ZSH_LINKS.
@@ -1011,6 +1026,12 @@ done
 for source_path in "${!DOTFILE_LINKS[@]}"; do
     link_dotfile "${source_path}" "${DOTFILE_LINKS[${source_path}]}"
 done
+
+bash_xdg_source='if [[ $- == *i* && -r "${XDG_CONFIG_HOME:-${HOME}/.config}/bash/xdg.sh" ]]; then . "${XDG_CONFIG_HOME:-${HOME}/.config}/bash/xdg.sh"; fi'
+if [[ ! -f "${HOME}/.bashrc" ]] || ! grep -qxF "${bash_xdg_source}" "${HOME}/.bashrc"; then
+    printf '\n%s\n' "${bash_xdg_source}" >> "${HOME}/.bashrc"
+    echo "✓ Enabled XDG paths in ~/.bashrc"
+fi
 
 echo "✓ Dotfile symlinks installed"
 

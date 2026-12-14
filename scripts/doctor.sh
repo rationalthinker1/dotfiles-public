@@ -36,16 +36,18 @@ meh()   { printf '  %sWARN%s  %s\n' "${C_WARN}" "${C_OFF}" "$*"; warn=$((warn+1)
 info()  { printf '        %s\n' "$*"; }
 head1() { printf '\n%s━━ %s ━━%s\n' "${C_HEAD}" "$*" "${C_OFF}"; }
 
-# A symlink is correct only if it resolves INTO the dotfiles repo.
+# Check that a symlink resolves into the repo, or to a specific source when supplied.
 check_link() {
-    local target="$1" label="${2:-$1}" resolved
-    label="${label/#${HOME}/\~}"
+    local target="$1" expected_source="${2:-}" resolved
+    local label="${target/#${HOME}/\~}"
     if [[ -L "${target}" ]]; then
         resolved="$(readlink -f "${target}" 2>/dev/null)"
-        if [[ -e "${target}" && "${resolved}" == "${DOTFILES_ROOT}"/* ]]; then
-            ok "${label}"
-        elif [[ ! -e "${target}" ]]; then
+        if [[ ! -e "${target}" ]]; then
             bad "${label} — DANGLING symlink -> $(readlink "${target}")"
+        elif [[ -n "${expected_source}" && ! "${target}" -ef "${expected_source}" ]]; then
+            bad "${label} — expected ${expected_source}, resolves to ${resolved}"
+        elif [[ -n "${expected_source}" || "${resolved}" == "${DOTFILES_ROOT}"/* ]]; then
+            ok "${label}"
         else
             bad "${label} — resolves outside the repo: ${resolved}"
         fi
@@ -149,6 +151,7 @@ for t in zsh atuin ranger sheldon ripgrep kitty broot alacritty tmux mimeapps.li
          claude/commands claude/agents claude/skills claude/CLAUDE.md; do
     check_link "${XDG_CONFIG_HOME}/${t}"
 done
+check_link "${CODEX_HOME:-${HOME}/.config/codex}/AGENTS.md" "${DOTFILES_ROOT}/config/codex/AGENTS.md"
 check_link "${HOME}/.local/bin/memwatch"
 # Presence only — contents are never read.
 for p in "${XDG_CONFIG_HOME}/.aws" "${XDG_CONFIG_HOME}/password-store"; do
