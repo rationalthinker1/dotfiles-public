@@ -663,6 +663,11 @@ function maintain {
             # No `mise self-update` here: mise is installed by winget/scoop in this setup
             # and refuses to self-update when a package manager owns the binary. Phase 1
             # already updated it.
+            # install BEFORE upgrade: `mise upgrade` only moves tools that are already
+            # installed, so a pin this machine lacks (a new tool, or a version changed on
+            # another machine) stayed missing for good and phase 5's `mise prune` then
+            # removed whatever version it did have. A no-op when nothing is missing.
+            Invoke-MaintainStep 'mise (install missing)' { mise install --yes }
             Invoke-MaintainStep 'mise (upgrade tools)' { mise upgrade --yes }
         } else { Write-MaintainStepSkipped 'mise not installed' }
 

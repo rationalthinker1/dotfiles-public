@@ -1134,6 +1134,11 @@ function maintain::run() {
     # installs (brew/apt) can't self-update and would record a spurious failure.
     if (( $+commands[mise] && ! is_termux )); then
         maintain::hdr "Mise runtimes"
+        # install BEFORE upgrade: `mise upgrade` only moves tools already installed, so a
+        # pin this machine lacks (a new tool, or a version changed elsewhere) stayed
+        # missing for good, and the prune later in this run removed whatever version it
+        # did have. A no-op (~0.2s) when nothing is missing.
+        maintain::step "mise install" 30m mise install
         maintain::step "mise" 30m mise upgrade
         [[ "${commands[mise]}" == "${HOME}"/* ]] && maintain::step "mise self-update" 10m mise self-update --yes
 

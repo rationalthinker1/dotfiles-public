@@ -32,7 +32,14 @@
 ASDF_VIM_CONFIG = "--with-tlib=ncurses --with-compiledby=mise --enable-multibyte --enable-cscope --enable-terminal --enable-python3interp --with-python3-command=/usr/bin/python3 --enable-fail-if-missing --enable-gui=no --without-x"
 
 [tools]
-node = "24.21.0"
+# A MAJOR, not "lts" and not an exact patch. "lts" rolled to 26 in late 2026; the 24 line
+# is the one wanted. An exact patch ("24.21.0") was brittle across machines: mise
+# reports a pin as missing unless THAT patch is installed, so a box holding 24.22.2 got
+# "missing: node@24.21.0" on every shell start, no node on PATH, and then `mise prune`
+# in maintain would have deleted the 24.22.2 it did have. A prefix resolves to the
+# newest INSTALLED 24.x first, so any 24.x satisfies it, and `mise upgrade` moves the
+# patch forward. Pin a patch only to hold back a known-bad release, and say why here.
+node = "24"
 python = "latest"
 rust = "latest"
 uv = "latest"

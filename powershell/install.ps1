@@ -322,6 +322,23 @@ Get-ChildItem -LiteralPath $deployRoot -Recurse -File -ErrorAction SilentlyConti
 # Record where this was deployed from, so `dotsync` can refresh it later.
 Set-Content -LiteralPath (Join-Path $deployRoot '.source') -Value $repoRoot -Encoding UTF8
 
+# Install the toolchains config.toml pins, as install.sh does on the zsh side. The profile
+# never installs (see Get-ToolInitScript), so without this a fresh machine warned
+# "mise WARN missing: …" on every start, with no node on PATH, until `maintain` ran.
+# Same env the profile sets in tools.ps1: the deployed config, and the asdf vim plugin
+# disabled (its list-all is bash and cannot run here). Idempotent: skips what is present.
+Write-Step 'mise toolchains'
+if (Get-Command mise -ErrorAction SilentlyContinue) {
+    $env:MISE_CONFIG_FILE = Join-Path $deployRoot 'config\mise\config.toml'
+    if (-not $env:MISE_DISABLE_TOOLS) { $env:MISE_DISABLE_TOOLS = 'asdf:mise-plugins/mise-vim' }
+    mise install --yes
+    if ($LASTEXITCODE -eq 0) { Write-Ok 'mise tools installed' }
+    else { Write-Warn "mise install exited ${LASTEXITCODE}; re-run 'mise install' to see why" }
+} else {
+    # winget put mise on the persistent PATH, but this session's PATH predates it.
+    Write-Skip "mise not on this session's PATH yet; open a new shell and run 'mise install'"
+}
+
 Write-Step 'Profile'
 
 $profileSource = Join-Path $deployPwsh 'profile.ps1'
