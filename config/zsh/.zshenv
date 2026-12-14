@@ -43,7 +43,7 @@ export XDG_CACHE_HOME="${XDG_CACHE_HOME:-${HOME}/.cache}"
 # below need. Declared here so there is one definition rather than N copies of the fallback.
 export XDG_STATE_HOME="${XDG_STATE_HOME:-${HOME}/.local/state}"
 export ZDOTDIR="${XDG_CONFIG_HOME}/zsh"
-export ZSH_CACHE_DIR="${ZDOTDIR}/cache"
+export ZSH_CACHE_DIR="${XDG_CACHE_HOME}/zsh"
 
 # 🧠 Shell and runtime config
 export ZSH="${ZDOTDIR}"
@@ -223,48 +223,21 @@ path=(
   "${XDG_DATA_HOME}/mise/shims"
 )
 
-# Drop entries whose directory does not exist.
-#
-# `typeset -U path` above dedupes but keeps dead entries, and every one of them costs a
-# failed stat() on EVERY command lookup for the life of the shell. Worse, a dead entry hides
-# a broken assumption: FNM_PATH pointed at ~/.config/.fnm long after fnm stopped being
-# installed, and /usr/local/go/bin survived a go uninstall — both looked correct in this
-# file while doing nothing. Three of the entries above were dead on the machine this was
-# written on.
-#
-# (N-/) is the whole fix: N so an absent path expands to nothing instead of erroring, - to
-# follow symlinks before testing, / to keep only directories. ${^path} distributes the
-# qualifier across the array rather than applying it once to the joined string.
-#
-# Deliberately AFTER the array is built, not a guard on each line: entries are added
-# unconditionally so the list stays readable, and the filter runs once over the result.
-path=( ${^path}(N-/) )
-
+# Discard inherited Windows paths before testing directories. A stat for every
+# entry under /mnt/c costs a host round trip, even in non-interactive shells.
 if [[ "${HOST_OS:-}" == "wsl" ]]; then
-  # Filter Windows PATH to only essential directories (performance optimization)
-  # WSL automatically appends Windows PATH, but it includes 20+ slow NTFS-mounted dirs
-  # This causes severe slowdown in fast-syntax-highlighting and other command lookups
-
-  # Build filtered Windows PATH with only essential tools
-  typeset -a windows_paths=(
-    "/mnt/c/Program Files/PowerShell/7"
-    "/mnt/c/Windows/System32"
-    "/mnt/c/Windows"
-  )
-
-  # Deduplicate and filter PATH: keep Linux paths, add only essential Windows paths
-  # This reduces PATH from 30+ entries to ~15, dramatically improving performance
-  typeset -U path  # Remove duplicates
-  path=(
-    ${windows_paths[@]}
-    ${path:#/mnt/c/*}  # Remove ALL Windows paths first
-  )
+  path=( "${(@)path:#/mnt/c/*}" )
 fi
+
+# Keep existing directories, including symlinks to directories.
+path=( ${^path}(N-/) )
 
 # ==============================================================================
 # WSL-Specific Settings
 # ==============================================================================
 if [[ "${HOST_OS:-}" == "wsl" ]]; then
+  # These three interop paths are fixed. Avoid probing them on every startup.
+  path=( "${path[@]}" "/mnt/c/Program Files/PowerShell/7" /mnt/c/Windows/System32 /mnt/c/Windows )
   export LIBGL_ALWAYS_INDIRECT=1
   export BROWSER="wslview"
 fi

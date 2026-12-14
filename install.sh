@@ -469,7 +469,7 @@ export XDG_CONFIG_HOME="${HOME}/.config"
 export ZDOTDIR="${XDG_CONFIG_HOME}/zsh"
 export ADOTDIR="${ZDOTDIR}/antigen"
 export ZSH="${ZDOTDIR}"
-export ZSH_CACHE_DIR="${ZSH}/cache"
+export ZSH_CACHE_DIR="${XDG_CACHE_HOME:-${HOME}/.cache}/zsh"
 export ENHANCD_DIR="${XDG_CONFIG_HOME}/enhancd"
 export RUSTUP_HOME="${XDG_CONFIG_HOME}/.rustup"
 export CARGO_HOME="${XDG_CONFIG_HOME}/.cargo"
@@ -598,7 +598,7 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 echo "  Installing Zinit"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-zinit_home="${HOME}/.local/share/zinit/zinit.git"
+zinit_home="${XDG_DATA_HOME:-${HOME}/.local/share}/zinit/zinit.git"
 
 if [[ ! -f "${zinit_home}/zinit.zsh" ]]; then
     ensure_dir "$(dirname "${zinit_home}")"
@@ -754,6 +754,19 @@ echo "Installing pynvim (Neovim python3 provider)..."
 mise exec -- uv pip install --user pynvim 2>/dev/null || echo "  (skipping - may already be installed)"
 mise exec -- python -c 'import pynvim' 2>/dev/null && echo "✓ pynvim installed" || echo "  (pynvim installation may need verification)"
 
+# Install Bun here so an offline shell never retries the download at startup.
+# The installer edits shell profiles. Keep those writes away from the linked checkout.
+bun_dir="${XDG_CONFIG_HOME}/bun"
+if [[ "$HOST_OS" != termux && ! -x "$bun_dir/bin/bun" ]] && ! command -v bun &>/dev/null; then
+    if bun_home=$(mktemp -d); then
+        if ! curl -fsSL --max-time 30 https://bun.sh/install -o "$bun_home/install.sh" ||
+            ! env -u ZDOTDIR HOME="$bun_home" BUN_INSTALL="$bun_dir" bash "$bun_home/install.sh"; then
+            echo "⚠ Bun installation failed — rerun install.sh to retry"
+        fi
+        rm -rf -- "$bun_home"
+    fi
+fi
+
 #---------------------------------------------------------------------------------------
 # Install Claude Code
 #---------------------------------------------------------------------------------------
@@ -798,29 +811,6 @@ fi
 # Set clock (Linux only, skip in containers - no hardware clock access)
 if [[ "${HOST_OS}" != "darwin" && "${IS_DEVCONTAINER}" != "true" ]]; then
     sudo hwclock --hctosys 2>/dev/null || true
-fi
-
-#---------------------------------------------------------------------------------------
-# Install platform-specific tools (skip in containers)
-#---------------------------------------------------------------------------------------
-if [[ "${HOST_OS}" == "wsl" && "${IS_DEVCONTAINER}" != "true" ]] && ! command -v wslvar &>/dev/null; then
-    if command -v apt-get &>/dev/null; then
-        echo "Installing wslu..."
-        # Run in a subshell so a failure here doesn't abort the whole script (set -e)
-        # wslu ships in the distro repos (Ubuntu universe / Debian) — no PPA needed
-        (
-            sudo apt-get install -y wslu
-        ) || echo "⚠ wslu install failed — continuing (install manually with: sudo apt-get install wslu)"
-    elif command -v pacman &>/dev/null; then
-        # wslu is only in the AUR on Arch — install via a helper if one is present
-        if command -v yay &>/dev/null; then
-            yay -S --noconfirm --needed wslu || echo "⚠ wslu install failed (install manually from the AUR)"
-        elif command -v paru &>/dev/null; then
-            paru -S --noconfirm --needed wslu || echo "⚠ wslu install failed (install manually from the AUR)"
-        else
-            echo "⚠ wslu is in the AUR but no helper (yay/paru) was found — install wslu manually"
-        fi
-    fi
 fi
 
 #---------------------------------------------------------------------------------------
@@ -1112,12 +1102,14 @@ if [[ "${HOST_OS}" == "wsl" && "${IS_DEVCONTAINER}" != "true" ]]; then
     echo "  Configuring WSL environment"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     
-    # Setup Windows home
     windows_home=""
-    if windows_profile="$(wslvar USERPROFILE 2>/dev/null)"; then
-        if windows_home="$(wslpath "${windows_profile}" 2>/dev/null)"; then
-            echo "Windows home: ${windows_home}"
-        fi
+    windows_local=""
+    if windows_paths="$("${DOTFILES_ROOT}/wsl/render" windows-paths)"; then
+        windows_home="${windows_paths%%$'\n'*}"
+        windows_local="${windows_paths#*$'\n'}"
+        echo "Windows home: ${windows_home}"
+    else
+        echo "⚠ Cannot read Windows folders through WSL interop, skipping Windows settings"
     fi
 
     # Deploy the generated WSL configs.
@@ -1145,7 +1137,7 @@ if [[ "${HOST_OS}" == "wsl" && "${IS_DEVCONTAINER}" != "true" ]]; then
             fi
         fi
 
-        if [[ -n "${windows_home}" ]] \
+        if [[ -d "${windows_home}" ]] \
             && "${DOTFILES_ROOT}/wsl/render" wslconfig "${rendered}" 2>/dev/null; then
             if cmp -s "${rendered}" "${windows_home}/.wslconfig" 2>/dev/null; then
                 echo "✓ .wslconfig already current"
@@ -1195,22 +1187,17 @@ if [[ "${HOST_OS}" == "wsl" && "${IS_DEVCONTAINER}" != "true" ]]; then
         fi
     fi
 
-    # Setup Windows Terminal
-    if command -v powershell.exe &>/dev/null; then
-        windows_user="$(powershell.exe '$env:UserName' 2>&1 | tr -d '\r\n')"
-        
-        if [[ -n "${windows_user}" && ! "${windows_user}" =~ ^[Ee]rror ]]; then
-            settings_src="${DOTFILES_ROOT}/wsl/windows-terminal/settings.json"
-            settings_dest="/mnt/c/Users/${windows_user}/AppData/Local/Packages/Microsoft.WindowsTerminal_8wekyb3d8bbwe/LocalState/settings.json"
+    # Setup Windows Terminal only when the app already has a settings directory.
+    if [[ -n "${windows_local}" ]]; then
+        settings_src="${DOTFILES_ROOT}/wsl/windows-terminal/settings.json"
+        settings_dest="${windows_local}/Packages/Microsoft.WindowsTerminal_8wekyb3d8bbwe/LocalState/settings.json"
 
-            if [[ -f "${settings_src}" ]]; then
-                # Backup original settings only if no backup exists
-                if [[ -f "${settings_dest}" && ! -f "${settings_dest}.bak" ]]; then
-                    cp "${settings_dest}" "${settings_dest}.bak"
-                fi
-                cp "${settings_src}" "${settings_dest}"
-                echo "✓ Windows Terminal configured"
+        if [[ -f "${settings_src}" && -d "${settings_dest%/*}" ]]; then
+            if [[ -f "${settings_dest}" && ! -f "${settings_dest}.bak" ]]; then
+                cp "${settings_dest}" "${settings_dest}.bak"
             fi
+            cp "${settings_src}" "${settings_dest}"
+            echo "✓ Windows Terminal configured"
         fi
     fi
 fi

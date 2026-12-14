@@ -23,6 +23,7 @@
 # Usage:
 #   wsl/render wsl.conf              # print the rendered file
 #   wsl/render wslconfig /dest/path  # render and write
+#   wsl/render windows-paths         # Windows home and local app data, one per line
 #
 # Override the detected host size for testing:  WSL_HOST_GB=16 wsl/render wslconfig
 # ==============================================================================
@@ -35,10 +36,29 @@ local what="${1:-}" dest="${2:-}"
 local template
 
 case "${what}" in
+    (windows-paths)
+        # Query both known folders once. User names can differ across WSL and
+        # Windows, and LOCALAPPDATA may be redirected outside the profile.
+        setopt pipefail
+        path+=( /mnt/c/Windows/System32 )
+        local folders line win_home win_local
+        folders="$(cmd.exe /d /u /c 'set USERPROFILE&set LOCALAPPDATA' 2>/dev/null |
+            iconv -f UTF-16LE -t UTF-8)" || exit 1
+        for line in "${(@f)folders}"; do
+            case "${line:u}" in
+                (USERPROFILE=*) win_home="${line#*=}" ;;
+                (LOCALAPPDATA=*) win_local="${line#*=}" ;;
+            esac
+        done
+        for line in "${win_home}" "${win_local}"; do
+            [[ -n "${line}" ]] && wslpath -u "${line%$'\r'}" || exit 1
+        done
+        exit 0
+        ;;
     (wsl.conf)           template="${here}/wsl.conf.in" ;;
     (wslconfig|.wslconfig) template="${here}/.wslconfig.in" ;;
     (*)
-        print -ru2 -- "usage: render <wsl.conf|wslconfig> [dest]"
+        print -ru2 -- "usage: render <wsl.conf|wslconfig> [dest] | windows-paths"
         exit 2
         ;;
 esac

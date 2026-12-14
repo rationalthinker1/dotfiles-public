@@ -50,11 +50,13 @@ detect_os() {
     # Detect operating system
     case "${OSTYPE}" in
         linux-gnu*)
-            if [ -f /proc/sys/kernel/osrelease ] && grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
-                HOST_OS="wsl"
-            else
-                HOST_OS="linux"
+            HOST_OS="linux"
+            if [ -r /proc/sys/kernel/osrelease ] && IFS= read -r _dotfiles_release < /proc/sys/kernel/osrelease; then
+                case "$_dotfiles_release" in
+                    *[Mm][Ii][Cc][Rr][Oo][Ss][Oo][Ff][Tt]*) HOST_OS="wsl" ;;
+                esac
             fi
+            unset _dotfiles_release
             ;;
         linux-android*)
             # Termux. Not "linux": bionic libc cannot run the glibc binaries .zshrc pulls

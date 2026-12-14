@@ -23,7 +23,16 @@
 # - PATH modifications (→ .zshenv)
 # ==============================================================================
 
-# zmodload zsh/zprof # top of your .zshrc file - uncomment to profile startup time
+if [[ ${DOTFILES_STARTUP_TIMING:-} == 1 ]]; then
+    zmodload zsh/datetime zsh/mathfunc
+    typeset -ga DotfilesStartupMs=()
+    typeset -F _startup_begin=$EPOCHREALTIME _startup_mark=$EPOCHREALTIME
+    function _startup_stage() {
+        local -F now=$EPOCHREALTIME
+        DotfilesStartupMs+=( "$1 $(( int(1000 * (now - _startup_mark)) ))" )
+        _startup_mark=$now
+    }
+fi
 # Environment variables and PATH are defined in .zshenv
 
 # Note: .zshenv is always sourced first by ZSH (guaranteed by ZSH specification)
@@ -34,10 +43,19 @@
 # ==============================================================================
 # Enable instant prompt to show prompt immediately while plugins load in background
 # This MUST come before any code that produces console output or modifies the terminal
+# P10k probes $commands[stty], which makes zsh enumerate all of System32 over
+# the WSL mount. Restore interop before local overrides and mise read PATH.
+if [[ $HOST_OS == wsl ]]; then
+    _interop_dirs=( "${(@M)path:#/mnt/c/*}" )
+    path=( "${(@)path:#/mnt/c/*}" )
+fi
 if [[ -r "${XDG_CACHE_HOME}/p10k-instant-prompt-${(%):-%n}.zsh" ]]; then
     source "${XDG_CACHE_HOME}/p10k-instant-prompt-${(%):-%n}.zsh"
 fi
-
+if [[ $HOST_OS == wsl ]]; then
+    path+=( "${_interop_dirs[@]}" )
+    unset _interop_dirs
+fi
 
 # Add to PATH without checking directory existence (optimized for WSL startup speed)
 # Non-existent dirs in PATH are harmless - shell handles them fine
@@ -51,8 +69,7 @@ function add_to_path_if_exists() {
 
 # Source file only if it exists and is readable
 function source_if_exists() {
-    # Single file test for minimal overhead - -f checks both existence and regular file in one syscall
-    [[ -f "${1}" ]] && source "${1}"
+    [[ -f "$1" && -r "$1" ]] && source "$1"
 }
 
 # ==============================================================================
@@ -87,7 +104,9 @@ source_if_exists "${ZDOTDIR}/local.zsh"
 #     echo "max-cache-ttl 604800"    >> "$GNUPGHOME/gpg-agent.conf"
 #     gpgconf --kill gpg-agent
 # ==============================================================================
-if (( $+commands[pass] )); then
+# On WSL, probing $commands after a PATH change can rescan all of System32.
+# whence -p stops at the first executable and ignores aliases and functions.
+if whence -p pass >/dev/null; then
     # Helper function to safely load secrets
     function load_secret() {
         local secret_path="${1}"
@@ -124,7 +143,7 @@ if [[ "${HOST_LOCATION}" == "desktop" && -d "${HOME}/android" ]]; then
     done
     
     # Fallback: use update-alternatives on Debian/Ubuntu
-    if [[ -z "${JAVA_HOME}" ]] && (( $+commands[update-java-alternatives] )); then
+    if [[ -z "${JAVA_HOME}" ]] && whence -p update-java-alternatives >/dev/null; then
         export JAVA_HOME="$(update-java-alternatives -l 2>/dev/null | awk 'NR==1 {print $3}')"
     fi
     
@@ -440,16 +459,29 @@ zle -N bracketed-paste bracketed-paste-magic
 # ZINIT (ZI) Plugin Manager Setup
 # ==============================================================================
 
+(( $+functions[_startup_stage] )) && _startup_stage Setup
+# Zinit redirects a missing cache directory even when its parent is writable.
+[[ -d $ZSH_CACHE_DIR ]] || (umask 077; mkdir -p "$ZSH_CACHE_DIR") 2>/dev/null
 ZINIT_HOME="${XDG_DATA_HOME}/zinit/zinit.git"
-if [[ -f "${ZINIT_HOME}/zinit.zsh" ]]; then
-    source "${ZINIT_HOME}/zinit.zsh"
+# Zinit runs hash -f and plugins reuse the command table. Keep the interop
+# tail out of both scans. Leave paths prioritized by local.zsh in place.
+if [[ $HOST_OS == wsl && -r $ZINIT_HOME/zinit.zsh ]]; then
+    _interop_dirs=()
+    while [[ $path[-1] == /mnt/c/* ]]; do
+        _interop_dirs=( "$path[-1]" "${_interop_dirs[@]}" )
+        path[-1]=()
+    done
+fi
+if [[ -r $ZINIT_HOME/zinit.zsh ]] && source "$ZINIT_HOME/zinit.zsh" && (( $+functions[zinit] )); then
+    # A .zwc built on a host without Zinit has no compile-time 'zi' alias.
+    (( $+functions[zi] )) || functions[zi]='zinit "$@"'
     autoload -Uz _zinit; (( ${+_comps} )) && _comps[zinit]=_zinit
     # zinit re-runs compinit itself after installing a plugin's completions, and its
     # dump path defaults to ${ZDOTDIR}/.zcompdump (zinit-install.zsh:658) — i.e. it
     # writes a 50KB dump into the *repo* on every completion install, diverging from
     # the real one this file builds below. Point it at the same file so there is one
     # dump, in the cache, where it belongs.
-    ZINIT[ZCOMPDUMP_PATH]="${XDG_CACHE_HOME}/zsh/zcompdump"
+    ZINIT[ZCOMPDUMP_PATH]="$ZSH_CACHE_DIR/zcompdump"
 fi
 
 # Completions GENERATED at install time land here — currently `_mise`, written by
@@ -505,21 +537,86 @@ fi
 unset _zsh_grok_functions
 
 # Initialize ZSH completion system before any plugins that depend on it (e.g. fzf-tab)
-# compinit silently fails to save its dump if the parent directory is missing
-[[ -d "${XDG_CACHE_HOME}/zsh" ]] || mkdir -p "${XDG_CACHE_HOME}/zsh"
-autoload -Uz compinit
-# Run the full compinit (which security-audits every fpath dir) at most once every
-# 24h; otherwise trust the existing dump with -C. The (#q...) glob qualifier needs
-# EXTENDED_GLOB (set above): N = nullglob, mh+24 = modified more than 24 hours ago.
-typeset _zcompdump="${XDG_CACHE_HOME}/zsh/zcompdump"
-if [[ ! -f "${_zcompdump}" || -n ${_zcompdump}(#qN.mh+24) ]]; then
-    compinit -d "${_zcompdump}"
-    touch "${_zcompdump}"  # Refresh mtime even when the dump content was unchanged
-else
-    compinit -C -d "${_zcompdump}"
-fi
-unset _zcompdump
+zmodload -F zsh/stat b:zstat 2>/dev/null
 
+# Use builtins on cache hits. Replacing a binary with an older copy must invalidate it too.
+function _cache_stamp() {
+    local -A info
+    (( $+builtins[zstat] )) && zstat -F '%s.%9.' -H info -- "$1" 2>/dev/null || return 1
+    REPLY="$info[device]:$info[inode]:$info[mtime]:$info[ctime]:$info[size]"
+}
+
+function _write_zsh_cache() {
+    local tmp
+    [[ -d $ZSH_CACHE_DIR && -w $ZSH_CACHE_DIR && ! -d $1 ]] || return 0
+    tmp=$(mktemp "$1.XXXXXXXX" 2>/dev/null) || return 0
+    { print -r -- "$2" >| "$tmp" && command mv -f -- "$tmp" "$1" ||
+        command rm -f -- "$tmp" } 2>/dev/null
+}
+
+# Only reuse a dump we built for this host, shell and completion search path.
+# -D skips reading even a truncated dump with a valid header. compdump publishes
+# by rename, so another tab can never see a partially generated replacement.
+autoload -Uz compinit
+function () {
+    local dump="$ZSH_CACHE_DIR/zcompdump" key="$HOST:$ZSH_VERSION:$FPATH" REPLY stamp
+    if [[ -s $dump && -O $dump && -r $dump && -f $dump.meta && -O $dump.meta && -r $dump.meta && -z $dump(#qN.mh+24) ]] &&
+        _cache_stamp "$dump" && [[ $(<"$dump.meta") == "$key:$REPLY" ]]; then
+        compinit -C -d "$dump"
+        [[ -s $dump.zwc && ! $dump -nt $dump.zwc ]] && zcompile -t "$dump.zwc" &>/dev/null && return
+    elif compinit -i -d "$dump" -D && [[ -w $ZSH_CACHE_DIR && -d $ZSH_CACHE_DIR && ! -d $dump ]]; then
+        compdump && _cache_stamp "$dump" || return
+        _write_zsh_cache "$dump.meta" "$key:$REPLY"
+    else
+        return
+    fi
+    # Keep the compiled dump in step with the daily refresh. A new tab
+    # can still use the text version while the bytecode is being built.
+    if [[ -w $ZSH_CACHE_DIR && ! -d $dump.zwc ]]; then
+        stamp=$REPLY
+        { zcompile -U "$dump.$$.zwc" "$dump" && _cache_stamp "$dump" && [[ $REPLY == "$stamp" ]] &&
+            command mv -f -- "$dump.$$.zwc" "$dump.zwc" || command rm -f -- "$dump.$$.zwc" } 2>/dev/null
+    fi
+}
+(( $+functions[_startup_stage] )) && _startup_stage ZinitAndCompletion
+
+# Cache only complete, successful generators. Keep the result in memory when
+# the cache is read-only. The VS Code result is a filename, never shell code.
+function _cached_tool_init() {
+    local tool=$1 file="$ZSH_CACHE_DIR/$1.init" exe key data REPLY
+    exe=$(whence -p "$tool") || return 1
+    shift
+    if _cache_stamp "$exe"; then
+        key="$HOST:$OSTYPE:$MACHTYPE:$ZSH_VERSION:$exe:$REPLY:$*"
+        if [[ $tool == atuin ]] && _cache_stamp "$ATUIN_CONFIG_DIR/config.toml"; then
+            key+=":$ATUIN_CONFIG_DIR:$REPLY"
+        fi
+        if [[ -f $file && -O $file && -r $file ]]; then
+            data=$(<"$file")
+            _tool_init=${data#*$'\n'}
+            if [[ -n $_tool_init && ${data%%$'\n'*} == "$key:${#_tool_init}" ]]; then
+                [[ $tool != code || ( $_tool_init == /* && -f $_tool_init && -r $_tool_init ) ]] && return 0
+            fi
+        fi
+    fi
+    _tool_init=$("$exe" "$@" 2>/dev/null) && [[ -n $_tool_init ]] || return 1
+    if [[ $tool == code ]]; then
+        [[ $_tool_init == /* && -f $_tool_init && -r $_tool_init ]] || return 1
+    else
+        command zsh -fn <<< "$_tool_init" 2>/dev/null || return 1
+    fi
+    [[ -n $key ]] && _write_zsh_cache "$file" "$key:${#_tool_init}"$'\n'"$_tool_init"
+    return 0
+}
+
+# Package installs on Termux work even without a plugin manager.
+if [[ $HOST_OS == termux ]]; then
+    _cached_tool_init zoxide init zsh --cmd z && eval "$_tool_init"
+    _cached_tool_init atuin init zsh && eval "$_tool_init"
+fi
+
+# A minimal checkout still gets completion, aliases, hooks and local settings.
+if (( $+functions[zinit] )); then
 # ==============================================================================
 # THEMING
 # ==============================================================================
@@ -564,9 +661,15 @@ export FZF_CTRL_T_OPTS="--preview 'bat --style=numbers --color=always --line-ran
 # silence this. Nothing is lost: the hook found nothing to compile either way.
 # Keybindings (Ctrl+T, Alt+C) + completion come from `fzf --zsh` (built-in since
 # fzf 0.48) in the same atload — replaces the old key-bindings.zsh + /dev/null
-# snippet hack. Ctrl+R is later rebound by atuin, which loads after this.
+# snippet hack. This runs AFTER Atuin, so leave its history binding alone.
+function _load_fzf_widgets() {
+    add_to_path_if_exists "${XDG_DATA_HOME}/zinit/plugins/junegunn---fzf/bin"
+    [[ $(bindkey '^R') == *' atuin-search'* ]] && local FZF_CTRL_R_COMMAND=''
+    local _tool_init
+    _cached_tool_init fzf --zsh && eval "$_tool_init"
+}
 zi ice lucid wait'0' depth'1' nocompile atclone'./install --bin' atpull'%atclone' \
-    atload'add_to_path_if_exists "${XDG_DATA_HOME}/zinit/plugins/junegunn---fzf/bin"; source <(fzf --zsh)'
+    atload'_load_fzf_widgets'
 zi light junegunn/fzf
 
 # 📂 FZF-Tab - Replaces tab completion with FZF interface
@@ -636,21 +739,6 @@ zi ice if'[[ ${HOST_OS} != termux ]]' lucid wait'1' as"command" from"gh-r" \
     atclone"./zoxide init zsh --cmd z > init.zsh" \
     atpull"%atclone" src"init.zsh" nocompile'!'
 zi load ajeetdsouza/zoxide
-
-# Termux gets zoxide/atuin from `pkg` (their gh-r ices are if'…'-skipped there), so nothing
-# ran the atclone that writes init.zsh. Do it here, cached: regenerated only when the binary
-# is newer than the cache, so a shell start on a phone costs a stat, not a fork.
-function _termux_init() {
-    local tool="${1}" cache="${XDG_CACHE_HOME}/zsh/termux-init/${1}.zsh"
-    shift
-    (( $+commands[${tool}] )) || return 0
-    if [[ ! -s "${cache}" || "${commands[${tool}]}" -nt "${cache}" ]]; then
-        mkdir -p "${cache:h}"
-        "${tool}" "${@}" >| "${cache}" 2>/dev/null || return 0
-    fi
-    source "${cache}"
-}
-[[ "${HOST_OS}" == "termux" ]] && _termux_init zoxide init zsh --cmd z
 
 # 📁 BD - Quickly go back to a parent directory by name
 # Usage: `bd src` - jump back to /home/user/projects/src from deep subdirectory
@@ -733,7 +821,7 @@ zi load ast-grep/ast-grep
 # Not on Termux: tree-sitter-cli refuses the platform outright ("Cannot install
 # tree-sitter-cli for platform android, architecture arm64"), so every `zi update` there
 # failed the atpull hook. The same goes for intelephense below.
-if [[ "${HOST_OS}" != "termux" ]] && (( $+commands[npm] )); then
+if [[ "${HOST_OS}" != "termux" ]] && whence -p npm >/dev/null; then
     zi ice wait'2' lucid id-as'graft' as'null' nocompile \
         atclone'npm install --global --prefix "${ZPFX}" @nanonets/graft && npm_native_rebuild "${ZPFX}"' \
         atpull'%atclone' run-atpull
@@ -752,7 +840,7 @@ fi
 # sits earlier on PATH and wins silently — maintain's path-dupe audit catches it, so keep
 # the global copy uninstalled rather than allowlisting the dupe.
 # Not on Termux: its protobufjs postinstall crashes in node's module loader there.
-if [[ "${HOST_OS}" != "termux" ]] && (( $+commands[npm] )); then
+if [[ "${HOST_OS}" != "termux" ]] && whence -p npm >/dev/null; then
     zi ice wait'2' lucid id-as'intelephense' as'null' nocompile \
         atclone'npm install --global --prefix "${ZPFX}" intelephense' \
         atpull'%atclone' run-atpull
@@ -1048,24 +1136,6 @@ function _qsv_prune() {
     fi
     return 0
 }
-zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'program' pick'qsv' nocompile'!' \
-    atclone'_qsv_prune' atpull'%atclone' \
-    bpick"$(gh_asset 'qsv-*-{arch}-unknown-linux-{libc:gnu}.zip' 'qsv-*-apple-darwin.zip')"
-zi load dathere/qsv
-
-# 🗂️ Yazi - blazing fast terminal file manager
-# bpick names the .zip explicitly so it can't match the .deb shipped alongside it.
-zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'program' pick'*/yazi' nocompile'!' \
-    bpick"$(gh_asset 'yazi-{arch}-unknown-linux-{libc}.zip' 'yazi-{arch}-apple-darwin.zip')"
-zi load sxyazi/yazi
-
-# ==============================================================================
-# ADDITIONAL MODERN CLI TOOLS
-# ==============================================================================
-
-# 🔍 GitHub CLI - Essential for git-heavy workflow
-zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick='*/bin/gh' nocompile'!'
-zi load cli/cli
 
 # 🧠 Atuin - Magical shell history with sync, stats, and better search
 # Usage: Ctrl+R for powerful history search, `atuin stats` for analytics
@@ -1077,32 +1147,59 @@ zi ice if'[[ ${HOST_OS} != termux ]]' as"command" from"gh-r" mv"atuin*/atuin -> 
     atclone"./atuin init zsh > init.zsh; ./atuin gen-completions --shell zsh > _atuin" \
     atpull"%atclone" src"init.zsh"
 zi light atuinsh/atuin
-[[ "${HOST_OS}" == "termux" ]] && _termux_init atuin init zsh
+
+# 🎨 Delta - Better git diffs with syntax highlighting
+zi ice if'[[ ${HOST_OS} != termux ]]' wait'0' lucid from'gh-r' as'command' pick='*/delta' nocompile='!'
+zi load dandavison/delta
+
+# These are all wait'2' tools. On WSL even registering them costs time, so
+# queue them once ZLE has drawn the first prompt. Keep the synchronous path
+# for zsh -ic (in particular, zinit-reset's scheduler burst) and other hosts.
+function _register_cli_tools() {
+    if [[ -n "$1" ]]; then
+        local fd=$1
+        zle -F "$fd"
+        exec {fd}<&-
+    fi
+    zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'program' pick'qsv' nocompile'!' \
+        atclone'_qsv_prune' atpull'%atclone' \
+        bpick"$(gh_asset 'qsv-*-{arch}-unknown-linux-{libc:gnu}.zip' 'qsv-*-apple-darwin.zip')"
+    zi load dathere/qsv
+
+# 🗂️ Yazi - blazing fast terminal file manager
+# bpick names the .zip explicitly so it can't match the .deb shipped alongside it.
+    zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'program' pick'*/yazi' nocompile'!' \
+        bpick"$(gh_asset 'yazi-{arch}-unknown-linux-{libc}.zip' 'yazi-{arch}-apple-darwin.zip')"
+    zi load sxyazi/yazi
+
+# ==============================================================================
+# ADDITIONAL MODERN CLI TOOLS
+# ==============================================================================
+
+# 🔍 GitHub CLI - Essential for git-heavy workflow
+    zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick='*/bin/gh' nocompile'!'
+    zi load cli/cli
 
 # 📊 Bottom - Modern system monitor
 # pick'btm', not '*/btm': this asset extracts FLAT (btm + completion/ at the plugin root),
 # so the subdirectory glob matched nothing and the pick was a dead no-op. Harmless only
 # because as'command' puts the dir on PATH regardless. `zi-audit` flags this as
 # pick-no-match, which is also the alarm if upstream ever changes the layout back.
-zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick='btm' nocompile='!'
-zi load ClementTsang/bottom
+    zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick='btm' nocompile='!'
+    zi load ClementTsang/bottom
 
 # ⚡ Hyperfine - Command benchmarking
-zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick='*/hyperfine' nocompile='!'
-zi load sharkdp/hyperfine
+    zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick='*/hyperfine' nocompile='!'
+    zi load sharkdp/hyperfine
 
 # 🧼 Dust - Fast Rust-based alternative to du
-zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick='*/dust' nocompile='!'
-zi load bootandy/dust
-
-# 🎨 Delta - Better git diffs with syntax highlighting
-zi ice if'[[ ${HOST_OS} != termux ]]' wait'0' lucid from'gh-r' as'command' pick='*/delta' nocompile='!'
-zi load dandavison/delta
+    zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick='*/dust' nocompile='!'
+    zi load bootandy/dust
 
 # 📁 Duf - Modern df alternative
 # pick'duf', not '*/duf' — extracts flat (duf + duf.1 at the root); see btm above.
-zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick='duf' nocompile='!'
-zi load muesli/duf
+    zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick='duf' nocompile='!'
+    zi load muesli/duf
 
 # 💽 Diskwatch - read-only disk diagnostics TUI (devices, volumes, filesystems, IO,
 # SMART, hot files, insights across 8 tabs). Complements dust/duf: those answer
@@ -1131,21 +1228,21 @@ zi load muesli/duf
 # need it, and two `$(gh_asset …)` command substitutions would be two forks on every
 # shell start for one identical answer. Exact `mv` source rather than a glob so it
 # cannot also grab the .tar.gz if a future zinit stops deleting the archive.
-function () {
-    local base="$(gh_asset 'diskwatch-linux-{arch}-static' 'diskwatch-macos-{arch}')"
-    zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' nocompile'!' \
-        bpick"${base}.tar.gz" mv"${base} -> diskwatch" pick'diskwatch'
-    zi load matthart1983/diskwatch
-}
+    function () {
+        local base="$(gh_asset 'diskwatch-linux-{arch}-static' 'diskwatch-macos-{arch}')"
+        zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' nocompile'!' \
+            bpick"${base}.tar.gz" mv"${base} -> diskwatch" pick'diskwatch'
+        zi load matthart1983/diskwatch
+    }
 
 # 🐶 Doggo - Modern dig alternative with better output
 # v1.2.0 renamed its release assets (doggo_1.1.7_Linux_x86_64.tar.gz ->
 # doggo-linux-x86_64.tar.gz). zinit's auto-detection still infers the old capitalized
 # form and errors with "bpick ice found no release assets", so pin bpick explicitly.
 # Go binary, so there's no libc variant to choose — only os/arch.
-zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick='doggo' nocompile='!' \
-    bpick"$(gh_asset 'doggo-linux-{arch}.tar.gz' 'doggo-darwin-{arch}.tar.gz')"
-zi load mr-karan/doggo
+    zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick='doggo' nocompile='!' \
+        bpick"$(gh_asset 'doggo-linux-{arch}.tar.gz' 'doggo-darwin-{arch}.tar.gz')"
+    zi load mr-karan/doggo
 
 # ☁️ Cloudflared - Cloudflare Tunnel client
 # Usage: `cloudflared tunnel --url http://localhost:3000` - publish a local port
@@ -1164,23 +1261,23 @@ zi load mr-karan/doggo
 #
 # rm -rf ._backup for the reason documented on qsv above: zinit parks the previous
 # version there on every update, and this is a 39MB binary.
-zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'program' pick'cloudflared' nocompile'!' \
-    bpick"$(gh_asset 'cloudflared-linux-{goarch}' 'cloudflared-darwin-{goarch}.tgz')" \
-    mv'cloudflared-linux-* -> cloudflared' \
-    atclone'rm -rf ._backup; chmod +x cloudflared' atpull'%atclone'
-zi load cloudflare/cloudflared
+    zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'program' pick'cloudflared' nocompile'!' \
+        bpick"$(gh_asset 'cloudflared-linux-{goarch}' 'cloudflared-darwin-{goarch}.tgz')" \
+        mv'cloudflared-linux-* -> cloudflared' \
+        atclone'rm -rf ._backup; chmod +x cloudflared' atpull'%atclone'
+    zi load cloudflare/cloudflared
 
 # 🦎 Lazygit - TUI for git
-zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick='lazygit' nocompile='!'
-zi load jesseduffield/lazygit
+    zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick='lazygit' nocompile='!'
+    zi load jesseduffield/lazygit
 
 # 🐳 Lazydocker - TUI for docker
-zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick='lazydocker' nocompile='!'
-zi load jesseduffield/lazydocker
+    zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick='lazydocker' nocompile='!'
+    zi load jesseduffield/lazydocker
 
 # 🔧 Procs - Modern ps alternative
-zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick='procs' nocompile='!'
-zi load dalance/procs
+    zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick='procs' nocompile='!'
+    zi load dalance/procs
 
 # 🔌 Portop - htop-style TUI for ports: what's bound, and which process/unit/container
 # Usage: `portop` (TUI), `portop 8080` / `portop redis` (pre-filtered), `portop --json`
@@ -1202,11 +1299,11 @@ zi load dalance/procs
 # version sits inside the asset name, hence the glob. Go binary, so there is no libc
 # variant to choose. The tarball extracts FLAT (portop + README.md + LICENSE at the
 # root), so pick'portop', not '*/portop' — same layout as btm and duf above.
-if [[ "${OSTYPE}" == linux* ]]; then
-    zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick='portop' nocompile='!' \
-        bpick"$(gh_asset 'portop_*_linux_{goarch}.tar.gz')"
-    zi load padovanl/portop
-fi
+    if [[ "${OSTYPE}" == linux* ]]; then
+        zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick='portop' nocompile='!' \
+            bpick"$(gh_asset 'portop_*_linux_{goarch}.tar.gz')"
+        zi load padovanl/portop
+    fi
 
 # 🧬 Kernwatch - Linux kernel observability TUI: CPU contention, scheduling, memory
 # pressure, block IO, IRQs, cgroups, modules and eBPF across 14 connected views,
@@ -1238,14 +1335,14 @@ fi
 # and a bare pick, with the anon function expanding the platform name once for both.
 # Nothing else has to be installed alongside: the BPF object is baked into the binary
 # at compile time (aya::include_bytes_aligned! in src/probes.rs), not loaded from disk.
-if [[ "${OSTYPE}" == linux* ]]; then
-    function () {
-        local base="$(gh_asset 'kernwatch-linux-{arch}-static')"
-        zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' nocompile'!' \
-            bpick"${base}.tar.gz" mv"${base} -> kernwatch" pick'kernwatch'
-        zi load matthart1983/kernwatch
-    }
-fi
+    if [[ "${OSTYPE}" == linux* ]]; then
+        function () {
+            local base="$(gh_asset 'kernwatch-linux-{arch}-static')"
+            zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' nocompile'!' \
+                bpick"${base}.tar.gz" mv"${base} -> kernwatch" pick'kernwatch'
+            zi load matthart1983/kernwatch
+        }
+    fi
 
 # 📚 Tealdeer - fast tldr client (community usage examples for CLI commands)
 # Usage: `tldr tar` shows worked examples; `tldr --update` refreshes the page cache
@@ -1255,77 +1352,77 @@ fi
 # Literal `musl`, not {libc}: upstream publishes no gnu Linux build at all (v1.9.0), so
 # there is no choice to make and a placeholder would only invent a nonexistent asset.
 # Harmless — tldr shells out to a cache lookup, nothing musl's allocator can slow down.
-zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'program' extract'' mv'tealdeer* -> tldr' \
-    bpick"$(gh_asset 'tealdeer-linux-{arch}-musl' 'tealdeer-macos-{arch}')" \
-    pick'tldr' nocompile'!'
-zi load tealdeer-rs/tealdeer
+    zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'program' extract'' mv'tealdeer* -> tldr' \
+        bpick"$(gh_asset 'tealdeer-linux-{arch}-musl' 'tealdeer-macos-{arch}')" \
+        pick'tldr' nocompile'!'
+    zi load tealdeer-rs/tealdeer
 
 # 🌐 xh - HTTPie-style HTTP client in Rust; http() in aliases.zsh prefers it
 # Usage: `xh :3000/api/users name=alice` POSTs JSON; `xh -d example.com/file.zip` downloads
-zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick'*/xh' nocompile'!'
-zi load ducaale/xh
+    zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick'*/xh' nocompile'!'
+    zi load ducaale/xh
 
 # 🔎 jless - interactive JSON viewer/pager
 # Usage: `jless data.json` or `curl -s api | jless`; hjkl/arrows navigate, / searches
 # The zip holds the binary at its root, so a bare pick suffices.
-zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick'jless' nocompile'!'
-zi load PaulJuliusMartinez/jless
+    zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick'jless' nocompile'!'
+    zi load PaulJuliusMartinez/jless
 
 # 🧭 jnv - interactive jq playground (live filter over a JSON document)
 # Usage: `jnv data.json` or `curl -s api | jnv`; type a jq filter, see results live
 # bpick avoids dist-manifest.json/installer assets; tar.xz nests jnv-<triple>/jnv.
 # Same libc split as qsv (verified against v0.7.1): musl for x86_64, gnu for aarch64 Linux.
-zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick'*/jnv' nocompile'!' \
-    bpick"$(gh_asset 'jnv-{arch}-unknown-linux-{libc:gnu}.tar.xz' 'jnv-{arch}-apple-darwin.tar.xz')"
-zi load ynqa/jnv
+    zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick'*/jnv' nocompile'!' \
+        bpick"$(gh_asset 'jnv-{arch}-unknown-linux-{libc:gnu}.tar.xz' 'jnv-{arch}-apple-darwin.tar.xz')"
+    zi load ynqa/jnv
 
 # 📦 Ouch - universal (de)compressor; extract() in aliases.zsh prefers it
 # Usage: `ouch d file.tar.zst` extracts, `ouch c dir out.tar.gz` compresses,
 #        `ouch l archive.zip` lists contents
-zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick'*/ouch' nocompile'!'
-zi load ouch-org/ouch
+    zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick'*/ouch' nocompile'!'
+    zi load ouch-org/ouch
 
 # 🦇 bat-extras - batman/batgrep/batdiff/batwatch built on bat
 # Usage: `batman ls` (man pages via bat), `batgrep pattern` (ripgrep + bat preview),
 #        `batdiff` (git diff via bat/delta)
 # The release zip ships every script in bin/; pick'bin/batman' puts bin/ on PATH and
 # the atclone chmod makes the sibling scripts executable too.
-zi ice wait'2' lucid from'gh-r' as'program' pick'bin/batman' \
-    atclone'chmod +x bin/*' atpull'%atclone' nocompile'!'
-zi load eth-p/bat-extras
+    zi ice wait'2' lucid from'gh-r' as'program' pick'bin/batman' \
+        atclone'chmod +x bin/*' atpull'%atclone' nocompile'!'
+    zi load eth-p/bat-extras
 
 # 📈 Gping - ping with a live latency graph; ping() in aliases.zsh prefers it
 # Usage: `gping example.com cloudflare.com` graphs both hosts side by side
 # Assets are named gping-Linux-musl-x86_64.tar.gz / gping-macOS-arm64.tar.gz (capitalized
 # OS); zinit can't infer them, so pin bpick. musl over gnu for the glibc reason in atuin.
 # The only upstream here that spells arm64 rather than aarch64, hence {arch2}.
-zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick'gping' nocompile'!' \
-    bpick"$(gh_asset 'gping-Linux-{libc}-{arch2}.tar.gz' 'gping-macOS-{arch2}.tar.gz')"
-zi load orf/gping
+    zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick'gping' nocompile'!' \
+        bpick"$(gh_asset 'gping-Linux-{libc}-{arch2}.tar.gz' 'gping-macOS-{arch2}.tar.gz')"
+    zi load orf/gping
 
 # 🔍 ripgrep-all (rga) - rg across PDFs, sqlite, zip, docx, subtitles; rga() in
 # aliases.zsh falls back to plain rg when this isn't installed yet
 # Usage: `rga "invoice 2024" ~/Documents`; `rga --rg-help` for rg passthrough flags
 # The tarball nests rga + its required rga-preproc helper in a versioned dir; pick
 # puts that dir on PATH so both resolve.
-zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'program' pick'*/rga' nocompile'!'
-zi load phiresky/ripgrep-all
+    zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'program' pick'*/rga' nocompile'!'
+    zi load phiresky/ripgrep-all
 
 # 🔢 Hexyl - hex viewer with colored output; xxd() in aliases.zsh prefers it
 # Usage: `hexyl file.bin | head`, `hexyl -n 128 file` for just the first 128 bytes
-zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick'*/hexyl' nocompile'!'
-zi load sharkdp/hexyl
+    zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick'*/hexyl' nocompile'!'
+    zi load sharkdp/hexyl
 
 # 🧩 Grex - build a regex from example strings (pemistahl/grex)
 # Usage: `grex 2026-08-05 2025-12-31` → a pattern matching both; add more examples
 #        to generalize it
-zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick'grex' nocompile'!'
-zi load pemistahl/grex
+    zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick'grex' nocompile'!'
+    zi load pemistahl/grex
 
 # 🎨 Pastel - generate, convert, and inspect terminal colors (sharkdp)
 # Usage: `pastel color ff8800`, `pastel distinct 5`, `pastel gradient red blue`
-zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick'*/pastel' nocompile'!'
-zi load sharkdp/pastel
+    zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick'*/pastel' nocompile'!'
+    zi load sharkdp/pastel
 
 # 🔤 txc - offline text utilities: 143 operations (encode, hash, case, convert,
 # inspect, generate) as args, over a pipe, or in a full-screen TUI. The point is
@@ -1356,10 +1453,21 @@ zi load sharkdp/pastel
 # compinit, not by startup, since wait'2' loads it well after the first prompt.
 # The `*/` glob matches only the current version dir: zinit parks the previous one
 # under ._backup, and a leading dot is not matched by a bare *.
-zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick'*/txc' nocompile'!' \
-    bpick"$(gh_asset 'txc-*-linux-{arch}.tar.gz' 'txc-*-macos-{arch2}.tar.gz')" \
-    atclone'cp -- */completions/_txc _txc' atpull'%atclone'
-zi load vorjdux/txc
+    zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick'*/txc' nocompile'!' \
+        bpick"$(gh_asset 'txc-*-linux-{arch}.tar.gz' 'txc-*-macos-{arch2}.tar.gz')" \
+        atclone'cp -- */completions/_txc _txc' atpull'%atclone'
+    zi load vorjdux/txc
+}
+
+# SHIN_STDIN is off while sourcing .zshrc and instant prompt redirects stdin.
+if [[ $HOST_OS == wsl && -o zle && -z $ZSH_EXECUTION_STRING && -z $ZSH_SCRIPT ]]; then
+    # /dev/null is immediately readable. The handler closes it on the first event.
+    exec {_cli_fd}</dev/null
+    zle -F "$_cli_fd" _register_cli_tools
+    unset _cli_fd
+else
+    _register_cli_tools
+fi
 
 # ==============================================================================
 # GIT ENHANCEMENTS
@@ -1424,10 +1532,16 @@ zi ice wait'1' lucid blockf
 zi snippet OMZP::sudo             # Usage: Press ESC twice to prefix previous command with sudo
 zi snippet OMZP::copyfile         # Usage: `copyfile file.txt` - copies file contents to clipboard
 zi snippet OMZP::dirhistory       # Usage: Alt+Left/Right arrows to navigate directory history
+fi # Zinit
+if (( ${+_interop_dirs} )); then
+    path+=( "${_interop_dirs[@]}" )
+    unset _interop_dirs
+fi
 
 #=======================================================================================
 # Autocompletion
 #=======================================================================================
+(( $+functions[_startup_stage] )) && _startup_stage Plugins
 
 # 🔁 Completion system handled by ZINIT
 autoload -Uz colors && colors
@@ -1450,7 +1564,7 @@ autoload -Uz zmv
 # hard power-cycled by WSL (reboot(RB_POWER_OFF)); an idle Docker stack was a large
 # share of that footprint. Start it on demand with `sudo systemctl start docker`,
 # or opt back in to autostart by exporting DOCKER_AUTOSTART=1 in zsh/local.zsh.
-if [[ "${DOCKER_AUTOSTART:-0}" == "1" && "${HOST_OS}" == "wsl" && -z "${SSH_TTY:-}" ]] && (( $+commands[systemctl] )); then
+if [[ "${DOCKER_AUTOSTART:-0}" == "1" && "${HOST_OS}" == "wsl" && -z "${SSH_TTY:-}" ]] && whence -p systemctl >/dev/null; then
     typeset _docker_flag="/run/user/${UID}/.docker-autostart-attempted"
     if [[ ! -e "${_docker_flag}" ]] && : >| "${_docker_flag}" 2>/dev/null; then
         if ! systemctl is-active --quiet docker 2>/dev/null; then
@@ -1477,35 +1591,14 @@ source_if_exists "${ZDOTDIR}/.p10k.zsh"
 # source_if_exists "${XDG_CONFIG_HOME}/envman/load.sh"
 
 # 🧅 Bun – Fast JavaScript runtime and package manager
-# Auto-install on first interactive shell if missing (honors $BUN_INSTALL from .zshenv,
-# so the binary lands in ${BUN_INSTALL}/bin which is already on PATH). Idempotent: the
-# command check below skips this once bun is present. Never on Termux: bun ships no bionic
-# build, so the install can never succeed and would re-run `curl | bash` on every start.
-if [[ "${HOST_OS}" != "termux" ]] && (( ! $+commands[bun] )) && [[ ! -x "${BUN_INSTALL}/bin/bun" ]] && (( $+commands[curl] )); then
-    echo "🧅 Installing bun to ${BUN_INSTALL}..." >&2
-    # The installer appends to $HOME/.zshrc, and `bun completions` appends to $ZDOTDIR/.zshrc
-    # — a symlink into this repo. A scratch HOME with ZDOTDIR unset sends both writes to a
-    # throwaway file (BUN_INSTALL is passed explicitly, so the binary still lands in place);
-    # PATH and completions are already handled here and in .zshenv.
-    bun_scratch_home="$(mktemp -d)"
-    curl -fsSL https://bun.sh/install | env -u ZDOTDIR HOME="${bun_scratch_home}" BUN_INSTALL="${BUN_INSTALL}" bash
-    rm -rf "${bun_scratch_home}"
-    unset bun_scratch_home
-    # Make bun available in the current session without restarting the shell
-    add_to_path_if_exists "${BUN_INSTALL}/bin"
-fi
+# install.sh handles first-time installation, including on machines with no Bun yet.
 source_if_exists "${BUN_INSTALL}/_bun"
 
 # 🐱 Kitty terminal config + completions
-if (( $+commands[kitty] )); then
+if whence -p kitty >/dev/null; then
     export KITTY_CONFIG_DIRECTORY="${XDG_CONFIG_HOME}/kitty"
 
-    # Cache kitty completion (regenerate only when kitty binary changes)
-    typeset kitty_comp="${ZSH_CACHE_DIR}/kitty_completion.zsh"
-    if [[ ! -f "${kitty_comp}" ]] || [[ "${commands[kitty]}" -nt "${kitty_comp}" ]]; then
-        kitty + complete setup zsh >| "${kitty_comp}"
-    fi
-    source "${kitty_comp}"
+    _cached_tool_init kitty + complete setup zsh && eval "$_tool_init"
 fi
 
 # 🧬 direnv – per-project environment management
@@ -1519,15 +1612,10 @@ fi
 # VSCode Integration
 # Cache the integration path: `code --locate-shell-integration-path` spawns the
 # Windows Code.exe shim on WSL (~hundreds of ms) on every VSCode terminal startup.
-# Regenerated when the `code` launcher is newer than the cache (VS Code update).
-if [[ "${TERM_PROGRAM}" == "vscode" ]] && (( $+commands[code] )); then
-    typeset _vsc_cache="${ZSH_CACHE_DIR}/vscode_shell_integration_path"
-    if [[ ! -s "${_vsc_cache}" || "${commands[code]}" -nt "${_vsc_cache}" ]]; then
-        code --locate-shell-integration-path zsh >| "${_vsc_cache}" 2>/dev/null
-    fi
-    [[ -s "${_vsc_cache}" ]] && source_if_exists "$(<"${_vsc_cache}")"
-    unset _vsc_cache
+if [[ $TERM_PROGRAM == vscode ]] && _cached_tool_init code --locate-shell-integration-path zsh; then
+    source_if_exists "$_tool_init"
 fi
+unset _tool_init
 
 #[ ! -f "$HOME/.x-cmd.root/X" ] || . "$HOME/.x-cmd.root/X" # boot up x-cmd.
 
@@ -1537,7 +1625,8 @@ fi
 # Not on Termux: node/python come from `pkg` there, most of mise/config.toml has no bionic
 # build (npm@latest fails to even resolve, and mise re-warns on every prompt), and the
 # activate hook would shadow the working pkg binaries with shims that cannot run.
-if [[ "${HOST_OS}" != "termux" ]] && (( $+commands[mise] )); then
+(( $+functions[_startup_stage] )) && _startup_stage ThemeAndTools
+if [[ "${HOST_OS}" != "termux" ]] && whence -p mise >/dev/null; then
     eval "$(mise activate zsh)"
 
     # `mise activate` applies its PATH here at load, but zinit's turbo gh-r plugins prepend
@@ -1569,6 +1658,7 @@ if [[ "${HOST_OS}" != "termux" ]] && (( $+commands[mise] )); then
     add-zsh-hook precmd  _mise_keep_path_first
     add-zsh-hook preexec _mise_keep_path_first
 fi
+(( $+functions[_startup_stage] )) && _startup_stage Mise
 
 #=======================================================================================
 # Source aliases and functions
@@ -1586,7 +1676,7 @@ source_if_exists "${ZDOTDIR}/hooks.zsh"
 # Compile configuration files for faster loading
 function compile_if_needed() {
     local source_file="${1}"
-    [[ ! -f "${source_file}" ]] && return 0
+    [[ -f $source_file && -w ${source_file:h} ]] || return 0
     [[ "${source_file}" -nt "${source_file}.zwc" ]] && zcompile "${source_file}"
     # Always succeed: this runs last in .zshrc, and a leftover non-zero status here
     # would surface as an error indicator ($?) on the very first prompt.
@@ -1601,5 +1691,45 @@ compile_if_needed "${ZDOTDIR}/hooks.zsh"
 compile_if_needed "${ZDOTDIR}/.p10k.zsh"
 compile_if_needed "${ZDOTDIR}/local.zsh"
 
-# If zsh is really slow, enable profiling via zprof, uncomment the line above and line 2
-# zprof
+# On WSL the turbo queue can take several seconds to reach gh, yazi, etc.
+# Expose already-installed release binaries from the first command. Only
+# accept literal paths and the single leading wildcard used for versioned
+# archives. Never evaluate plugin metadata as shell input.
+if [[ $HOST_OS == wsl && -n ${ZINIT[PLUGINS_DIR]} ]]; then
+    function () {
+        local meta pick dir
+        local -a bins
+        for meta in "${ZINIT[PLUGINS_DIR]}"/*/._zinit(N/); do
+            [[ -s $meta/wait && -f $meta/from && -f $meta/as ]] || continue
+            [[ $(<"$meta/from") == gh-r && $(<"$meta/as") == command ]] || continue
+            dir=${meta:h}
+            if [[ -s $meta/pick ]]; then
+                pick=$(<"$meta/pick")
+                [[ $pick != /* && $pick != *..* ]] || continue
+                if [[ $pick == '*/'* ]]; then
+                    bins+=( "$dir"/*/"${pick#*/}"(N-.x:h) )
+                else
+                    bins+=( "$dir/$pick"(N-.x:h) )
+                fi
+            else
+                bins+=( "$dir" )
+            fi
+        done
+        path+=( "${bins[@]}" )
+    }
+fi
+
+if (( $+functions[_startup_stage] )); then
+    _startup_stage AliasesAndHooks
+    DotfilesStartupMs+=( "ZshrcTotal $(( int(1000 * (_startup_mark - _startup_begin)) ))" )
+    if [[ -o zle && -z $ZSH_EXECUTION_STRING && -z $ZSH_SCRIPT ]]; then
+        autoload -Uz add-zle-hook-widget
+        function _startup_first_prompt() {
+            _startup_stage FirstPrompt
+            add-zle-hook-widget -d line-init _startup_first_prompt
+            unfunction _startup_stage _startup_first_prompt
+            unset _startup_begin _startup_mark
+        }
+        add-zle-hook-widget line-init _startup_first_prompt
+    fi
+fi

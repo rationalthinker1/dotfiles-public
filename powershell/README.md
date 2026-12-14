@@ -104,6 +104,72 @@ The Windows side has its own `maintain` / `update-all` whose phase 4 does the sa
 from this end — see **Maintenance** below. Whichever shell you run maintenance from, the
 other one stops drifting.
 
+## Timing a slow launch
+
+Start a child shell with timing enabled. The report stays in memory. No command
+history, paths or environment values are recorded.
+
+```powershell
+$env:DOTFILES_STARTUP_TIMING = '1'
+pwsh
+# At the new prompt
+$DotfilesStartupMs
+# After exiting the child, disable timing in the parent
+Remove-Item Env:DOTFILES_STARTUP_TIMING
+```
+
+`ProcessToPrompt` measures milliseconds from process creation through the first
+prompt call. It excludes Windows Terminal opening the tab. `BeforeProfile` covers
+PowerShell startup before this profile. `ProfileTotal` includes all stages from
+`Setup` through `local.ps1`. On Windows, `PathAndMiseStart` indexes PATH and
+starts `mise.exe` while `ToolConfig` sets up the shared CLI environment.
+`MiseGenerate` measures the remaining wait for the activation script.
+When `MiseHookStart` appears, the first directory hook runs while
+`psreadline.ps1` loads. `MiseActivate` includes the remaining wait and applies
+the environment. Otherwise it includes the full activation and hook.
+`PoshStart` queues Oh My Posh launcher generation while zoxide and Atuin load.
+`PoshGenerate` measures any remaining wait, `PoshLoad` installs the prompt, and
+`FirstPrompt` measures the first render. `reload` keeps the initial report.
+
+In WSL, run `DOTFILES_STARTUP_TIMING=1 zsh`, then `print -l -- $DotfilesStartupMs`.
+`ZshrcTotal` measures interactive configuration. `FirstPrompt` measures the
+additional time until the line editor starts, excluding deferred CLI registration.
+
+### Measure interactive response from WSL
+
+Run these from the repo root in WSL with Python 3.11+, Windows `pwsh.exe` (7)
+on PATH, Zsh as the distro's default shell and the supplied prompt themes.
+Omit `--project` unless both home directories contain that trusted Git checkout.
+
+```sh
+out=$(mktemp -d)
+echo "$out"
+python3 tests/scripts/benchmark-shell-startup.py --project Projects/portal > "$out/launches.jsonl"
+python3 tests/scripts/benchmark-shell-startup.py --trace > "$out/traces.jsonl"
+python3 tests/scripts/benchmark-shell-startup.py --cycles > "$out/cycles.jsonl"
+python3 tests/scripts/benchmark-shell-startup.py --history > "$out/history.jsonl"
+```
+
+Each JSON line describes a new shell. Exclude block zero (warm-up) and compare
+matching blocks. Times are in milliseconds. `prompt` uses the PowerShell title or
+Zsh bracketed paste signal. `total` ends at the first computed result and includes
+any intentional pause or typing. `response` starts at submission. `repeat` runs
+from the first result to the second, including the intervening prompt redraw.
+The Windows parent uses an existing console and a running WSL instance. These
+tests exclude Terminal window creation and cold VM startup.
+
+`--trace` collects the profile stages separately. `--cycles` compares the
+configured and plain prompts with and without Atuin's PSReadLine wrapper
+in shuffled order inside each disposable PowerShell process. These probes
+start with a space, so they skip history recording.
+
+`--history` uses a private Atuin database per PowerShell session. It checks
+that five commands are saved in order with successful exit codes and durations.
+`win-burst` sends each command immediately after the previous result.
+`win-recorded` waits 750 ms before each submission. Times exclude that wait.
+`repeat` is the median for commands two through five. `close` includes
+flushing pending writes on exit.
+
 ## Layout
 
 | File | Role |
@@ -111,6 +177,8 @@ other one stops drifting.
 | `profile.ps1` | Entry point. Helpers, then sources the fragments below. |
 | `psreadline.ps1` | Autosuggestions, key bindings, history filtering. |
 | `tools.ps1` | zoxide / atuin / PSFzf / oh-my-posh / completers, shared tool env. |
+| `atuin.ps1` | Windows history writer, loaded inside the Atuin module. |
+| `default.omp.json` | Default prompt with native Git status. A local `theme.omp.json` or the bundled Powerlevel10k theme takes precedence. |
 | `aliases.ps1` | Aliases and helper functions. |
 | `maintain.ps1` | `maintain` / `update-all` — the six-phase maintenance run. |
 | `hooks.ps1` | Directory hooks — the `chpwd` equivalent. Sourced last. |
@@ -135,23 +203,47 @@ with `-Scope Global`. Removal has to run in the scope the functions are defined 
 per-user) but no login/interactive distinction. Environment variables that must exist for
 non-interactive sessions belong in the machine environment, not in this profile.
 
-**There is no zi-turbo.** Nothing defers module loading for you. Three deliberate choices
-keep startup down:
+**Startup and prompt rendering.** Windows reuses unchanged PATH directory listings
+across reloads. Command lookup checks PATHEXT order, drops removed executables
+and refreshes the index after a cached miss. Reload to pick up new aliases.
 
-- `Test-Command` enumerates `$PATH` **once** into a lookup map. The obvious
-  `Get-Command -CommandType Application` rescans every `$PATH` directory on every call;
-  with ~25 probes that alone measured ~615ms.
-- PSFzf (~330ms) and posh-git (~290ms) are loaded on first use — the first `Ctrl+T` and
-  the first `git <tab>` respectively — not at startup.
-- `Get-ToolInitScript` caches `zoxide init` / `atuin init` / `oh-my-posh init` output,
-  keyed on the binary's mtime+size, so an upgrade invalidates it automatically. Without
-  it every shell start pays a process spawn per tool.
-
-Measured on this machine: **~490ms** of profile work (802ms median for a full
-`pwsh -Command`, of which ~308ms is process start). That is up from the ~220ms this file
-used to quote — the tool set and function count have both grown since, and installing
-scoop added a shim directory that the `$PATH` map must enumerate. The cause was not
-isolated, so treat 490ms as a current measurement, not a budget.
+- PSFzf and posh-git load on first use. The Windows Atuin hook starts an
+  ordered background writer on the first recorded command. Ctrl+R and Up wait
+  up to five seconds for pending writes, then search saved history. Reload and
+  normal exit drain the queue. A stuck hook times out after ten seconds.
+  Forced exit or a hook timeout can lose entries. Leading-space commands skip recording.
+  Ctrl+R searches global history and Up searches the current workspace. In the
+  12-line picker, Right Arrow or Tab puts the selection back at the prompt for
+  editing, even mid-query. Enter runs it. Use Ctrl+F to move the query cursor right.
+- `maintain` and `update-all` load the maintenance helpers on the first call.
+  Their switches are available for Tab completion from the first prompt.
+- `update-all` prewarms Zoxide, Atuin, the `gh` and `mise` completion scripts,
+  and the Store copy of Oh My Posh. WSL does this after phase 2 sync. With
+  `--windows`, Windows handles it in phase 4 after package updates, even with
+  `-SkipCleanup`. A separate PowerShell process skips missing tools and
+  reuses valid entries. It never sources the generated scripts or `local.ps1`.
+  If a cache cannot be saved, the next shell can still generate it on demand.
+- The first Tab press for `gh` or `mise` loads that command's completer and
+  returns matches. After a tool upgrade this may regenerate its completion script.
+- Zoxide, Atuin and completion scripts use a local cache under
+  `%LOCALAPPDATA%\dotfiles-pwsh`. Entries depend on the machine, shell version,
+  executable, generator and relevant settings. Changing the Atuin config or
+  damaging an entry triggers regeneration. When writes fail, the profile can
+  use validated output in memory if execution policy permits.
+  Mise activates against the current directory and Oh My Posh generates a
+  fresh session launcher.
+- For the Windows Store version of Oh My Posh, the prompt runs a local copy of
+  the installed executable from `%LOCALAPPDATA%\dotfiles-pwsh\<package-id>\`.
+  This avoids activating the Store app twice per launch. The Store still manages
+  updates and the `oh-my-posh` command on PATH. A new package gets its own copy
+  so open tabs can keep using the previous version. After closing those tabs,
+  you can delete old `ohmyposh.cli_*` directories from that cache.
+- Interactive Windows consoles with the default theme start the Oh My Posh
+  renderer during profile load. On supported versions it caches the transient
+  prompt for the first Enter. Custom themes keep their deferred renderer.
+  Only commands listed in the default theme (currently `aws` and `az`) trigger
+  its tooltip lookups. Set `POSH_DISABLE_STREAMING` before startup to use one
+  process per prompt.
 
 **`$PSScriptRoot` follows the symlink, not its target.** `$PROFILE` is a link (or stub)
 pointing at the deployed `profile.ps1`, so the file resolves its own link before looking
@@ -241,7 +333,7 @@ not exist here.
 | 1. Package managers | `winget upgrade --all --include-unknown`, `scoop update`/`update *`/`cleanup *`, `choco upgrade all` |
 | 2. Runtimes & modules | PowerShell modules, `mise upgrade`, `rustup update`, `gh extension upgrade --all`, `claude update` |
 | 3. Global packages | npm, pnpm, uv (self + tools), pipx, `cargo install-update`, `atuin sync` |
-| 4. Dotfiles deployment | `dotsync` — refresh `%LOCALAPPDATA%\dotfiles` from the repo |
+| 4. Dotfiles deployment | Refresh `%LOCALAPPDATA%\dotfiles` with `dotsync` and prewarm PowerShell caches |
 | 5. Cleanup & caches | `mise prune`, scoop/npm/pnpm/yarn/uv/pip/go caches, `%TEMP%` entries older than 30 days |
 | 6. Health & integrity | PATH shadows, dead PATH entries, pending reboot, disk report |
 
@@ -345,17 +437,21 @@ Windows reads the copies under `%LOCALAPPDATA%\dotfiles\config\` that `install.p
 `dotsync` deploy — otherwise the profile would reach into WSL again and reintroduce every
 problem the copy exists to avoid. **They therefore drift until you run `dotsync`.**
 
-Sharing a *file* is not enough on its own either: atuin and mise look in `%APPDATA%` on
-Windows, so `tools.ps1` points `ATUIN_CONFIG_DIR` and `MISE_CONFIG_FILE` at the deployed
-copies the way `.zshenv` points zsh at the tracked ones. Without that the two shells read
-different configs while appearing to share one.
+On Windows, `profile.ps1` sets `MISE_CONFIG_FILE` and `tools.ps1` sets
+`ATUIN_CONFIG_DIR` to point at those deployed copies. Both respect existing
+overrides. Each launch generates a fresh `mise activate pwsh` script in the
+current directory. For a recognized Windows hook, `tools.ps1` overlaps the first
+`mise hook-env` process with editor setup. It waits for the live environment
+before looking up project tools. Shims and unfamiliar activation scripts use
+Mise's original sequence. Later directory changes always use the original
+hook. Only the separate completion script is cached.
 
-And pointing at the config is only half of mise: `tools.ps1` also runs `mise activate
-pwsh`. For a long time it ran only `mise completion powershell`, which gave the shell
-mise's **completions but none of its tools** — `mise use <tool>` reported a successful
-install and the next invocation of that tool was "not recognized as a name of a cmdlet".
-Tools pinned in `config/mise/config.toml` (`node`, `npm`, `yarn`, `neovim`, …) are on
-PATH in pwsh only because of that line.
+On Windows with the deployed config, the profile defaults
+`ATUIN_DAEMON__ENABLED` to `false`. The auto-started Windows daemon can hold
+the history hook's output pipe open after the CLI exits. With the daemon off,
+PowerShell uses local fuzzy search so new commands are immediately searchable
+without a separate daemon index. Explicit environment overrides take precedence.
+The WSL daemon uses its normal configuration.
 
 The rest of `.zshenv`'s XDG remapping (`NPM_CONFIG_*`, `GOPATH`, `PYTHONSTARTUP`, …) is
 deliberately **not** mirrored — that is Unix hygiene, and forcing XDG paths on Windows

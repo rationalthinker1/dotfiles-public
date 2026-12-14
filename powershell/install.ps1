@@ -287,8 +287,8 @@ foreach ($d in @($deployRoot, $deployPwsh)) {
 # Two exclusions:
 #   local.ps1    machine-specific, exists only in the deployment — never copy over it.
 #   install.ps1  the bootstrap, not part of the runtime profile.
-$fragments = Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1' -File |
-    Where-Object { $_.Name -notin @('local.ps1', 'install.ps1') }
+$fragments = Get-ChildItem -LiteralPath $PSScriptRoot -File |
+    Where-Object { $_.Name -match '\.(ps1|omp\.json)$' -and $_.Name -notin @('local.ps1', 'install.ps1') }
 $copied = 0
 foreach ($f in $fragments) {
     Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $deployPwsh $f.Name) -Force
@@ -310,7 +310,7 @@ foreach ($rel in $shared) {
     $dst = Join-Path $deployRoot ($rel -replace '/', '\')
     $dstParent = Split-Path -Parent $dst
     if (-not (Test-Path -LiteralPath $dstParent)) { New-Item -ItemType Directory -Path $dstParent -Force | Out-Null }
-    Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force
+    Copy-Item -LiteralPath $src -Destination $dstParent -Recurse -Force
 }
 Write-Ok "shared configs -> ${deployRoot}\config"
 

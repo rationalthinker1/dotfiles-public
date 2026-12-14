@@ -250,6 +250,50 @@ function maintain::path_dupes() {
     fi
 }
 
+# Compare contents across filesystems with different timestamp precision. Keep
+# the previous file readable until a changed copy is complete on the Windows drive.
+function maintain::sync_pwsh() {
+    emulate -L zsh
+    local src=$1 deploy=$2 file rel dest tmp
+    local -a files=(
+        "$src"/powershell/*.(ps1|omp.json)(N.)
+        "$src"/config/ripgrep/.ripgreprc(N.) "$src"/config/mise/config.toml(N.)
+        "$src"/config/{atuin,zsh/references}/**/*(ND.)
+    )
+    [[ -r "$src/powershell/profile.ps1" && -d "$deploy/powershell" ]] || return 1
+    for file in "${files[@]}"; do
+        rel=${file#"$src"/}
+        [[ $rel == powershell/(local|install).ps1 ]] && continue
+        dest="$deploy/$rel"
+        [[ -f $dest ]] && command cmp -s -- "$file" "$dest" && continue
+        [[ ! -d $dest ]] || return 1
+        [[ -d ${dest:h} ]] || command mkdir -p -- "${dest:h}" || return 1
+        tmp=$(mktemp "$dest.XXXXXXXX") || return 1
+        if ! command cp -- "$file" "$tmp" || ! command mv -f -- "$tmp" "$dest"; then
+            command rm -f -- "$tmp"
+            return 1
+        fi
+    done
+    return 0
+}
+
+# Run only the deployed cache generators, never a user profile from a UNC path.
+function maintain::warm_pwsh() {
+    emulate -L zsh
+    local profile
+    if (( ! $+commands[pwsh.exe] || ! $+commands[wslpath] )) || [[ ! -r "$1/powershell/tools.ps1" ]]; then
+        print -r -- "    Skipping PowerShell caches (pwsh.exe, wslpath or tools.ps1 unavailable)"
+        return 0
+    fi
+    profile=$(wslpath -w "$1/powershell/profile.ps1" 2>/dev/null)
+    if [[ -z $profile ]]; then
+        print -r -- "    Skipping PowerShell caches (cannot translate the profile path)"
+        return 0
+    fi
+    maintain::step "PowerShell cache warmup" 30s pwsh.exe -NoLogo -NoProfile -NonInteractive \
+        -WorkingDirectory '~' -File "$profile" -WarmStartupCache
+}
+
 # Wrapper: tee the whole run to a timestamped log (keeping the 10 newest), preserving
 # the inner function's exit status through the pipe. `log_file` is a local here, and
 # zsh's dynamic scoping lets maintain::run reference it in the summary block.
@@ -1358,26 +1402,15 @@ function maintain::run() {
         # that no $PROFILE points at — linking is install.ps1's job, not this function's.
         if [[ -n "${win_local_appdata}" && -d "${pwsh_deploy}/powershell" ]]; then
             maintain::hdr "PowerShell profile sync (${pwsh_deploy})"
-            {
-                local f rel dest
-                # local.ps1 is excluded: machine-specific, exists only in the deployment.
-                # install.ps1 too: it is the bootstrap, not part of the runtime profile.
-                for f in "${DOTFILES_ROOT}"/powershell/*.ps1(N.); do
-                    [[ "${f:t}" == (local.ps1|install.ps1) ]] && continue
-                    cp -f "${f}" "${pwsh_deploy}/powershell/${f:t}"
-                done
-                # Shared tool configs the profile reads at runtime; without these its env
-                # vars would point back into WSL and undo the whole point of the copy.
-                for rel in config/ripgrep/.ripgreprc config/mise/config.toml config/atuin config/zsh/references; do
-                    [[ -e "${DOTFILES_ROOT}/${rel}" ]] || continue
-                    dest="${pwsh_deploy}/${rel}"
-                    mkdir -p "${dest:h}"
-                    cp -rf "${DOTFILES_ROOT}/${rel}" "${dest}"
-                done
-            } || failures+=("pwsh profile sync")
+            if ! maintain::sync_pwsh "$DOTFILES_ROOT" "$pwsh_deploy"; then
+                failures+=("pwsh profile sync")
+            elif (( ! run_windows )); then
+                # --windows warms once after the Windows package upgrades.
+                maintain::warm_pwsh "$pwsh_deploy"
+            fi
         fi
 
-        # The normal WSL run deliberately stops at syncing the Windows profile: a bare
+        # The normal WSL run stops after syncing and warming the Windows profile. A bare
         # `maintain` must not unexpectedly open a UAC dialog or update Windows packages.
         # --windows is the explicit bridge. It loads the LOCAL deployed profile (never the
         # UNC repo) and tells its maintain function both answers in advance: no bootstrap,

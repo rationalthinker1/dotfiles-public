@@ -22,7 +22,7 @@ foreach ($builtinAlias in @(
     # `ni` is New-Item; without this, `function ni { npm install }` below never resolves.
     'ni'
 )) {
-    Remove-Alias -Name $builtinAlias -Scope Global -Force -ErrorAction SilentlyContinue
+    Remove-Alias -Name $builtinAlias -Scope Global -Force -ErrorAction Ignore
 }
 
 #---------------------------------------------------------------------------------------
@@ -492,6 +492,23 @@ function dotsync {
     if (-not $src)                          { Write-Error 'dotsync: no .source marker — run install.ps1 first'; return }
     if (-not (Test-Path -LiteralPath $src)) { Write-Error "dotsync: source '${src}' unreachable (is WSL running?)"; return }
 
+    # WSL and Windows disagree about timestamps. Only publish changed bytes,
+    # with a same-directory rename so another tab never opens half a profile.
+    function Sync-Dotfile([string] $From, [string] $To) {
+        $bytes = [IO.File]::ReadAllBytes($From)
+        if ([IO.File]::Exists($To) -and [Linq.Enumerable]::SequenceEqual($bytes, [IO.File]::ReadAllBytes($To))) {
+            return 0
+        }
+        $dir = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($To))
+        $tmp = [IO.Path]::Combine($dir.FullName, [IO.Path]::GetRandomFileName())
+        try {
+            [IO.File]::WriteAllBytes($tmp, $bytes)
+            [IO.File]::Move($tmp, $To, $true)
+        } finally { [IO.File]::Delete($tmp) }
+        return 1
+    }
+
+    $ErrorActionPreference = 'Stop'
     # Globbed, not listed — see install.ps1 §3. A hardcoded list here cannot deploy a
     # fragment added after the running aliases.ps1 was copied, which is the one case that
     # matters: the new fragment is exactly what you are trying to sync.
@@ -499,22 +516,18 @@ function dotsync {
     # local.ps1 is excluded because it is machine-specific and exists only in the
     # deployed directory; install.ps1 because it is the bootstrap, not the profile.
     $n = 0
-    foreach ($f in (Get-ChildItem -LiteralPath (Join-Path $src 'powershell') -Filter '*.ps1' -File -ErrorAction SilentlyContinue |
-                    Where-Object { $_.Name -notin @('local.ps1', 'install.ps1') })) {
-        Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $script:ProfileDir $f.Name) -Force
-        $n++
+    foreach ($f in (Get-ChildItem -LiteralPath (Join-Path $src 'powershell') -File |
+                    Where-Object { $_.Name -match '\.(ps1|omp\.json)$' -and $_.Name -notin @('local.ps1', 'install.ps1') })) {
+        $n += Sync-Dotfile $f.FullName (Join-Path $script:ProfileDir $f.Name)
     }
     foreach ($rel in 'config/ripgrep/.ripgreprc', 'config/mise/config.toml', 'config/atuin', 'config/zsh/references') {
         $from = Join-Path $src $rel
         if (-not (Test-Path -LiteralPath $from)) { continue }
-        $to = Join-Path $script:DotfilesRoot ($rel -replace '/', '\')
-        $toParent = Split-Path -Parent $to
-        if (-not (Test-Path -LiteralPath $toParent)) { New-Item -ItemType Directory -Path $toParent -Force | Out-Null }
-        Copy-Item -LiteralPath $from -Destination $to -Recurse -Force
+        foreach ($f in (Get-ChildItem -LiteralPath $from -File -Recurse -Force)) {
+            $relative = [IO.Path]::GetRelativePath($src, $f.FullName)
+            $n += Sync-Dotfile $f.FullName (Join-Path $script:DotfilesRoot $relative)
+        }
     }
-
-    Get-ChildItem -LiteralPath $script:DotfilesRoot -Recurse -File -ErrorAction SilentlyContinue |
-        Unblock-File -ErrorAction SilentlyContinue
 
     Write-Host "✓ synced ${n} file(s) from ${src}" -ForegroundColor Green
     Write-Host "  run 'reload' to apply" -ForegroundColor DarkGray

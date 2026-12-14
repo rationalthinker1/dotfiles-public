@@ -6,16 +6,19 @@
 # ListView needs 2.2+ as well. Both are version-guarded below.
 #=======================================================================================
 
-Import-Module PSReadLine -ErrorAction SilentlyContinue
 $psrl = Get-Module PSReadLine
+# ConsoleHost preloads the editor for interactive sessions. Remember this
+# before our own import so a reload cannot turn a command into a live tab.
+if ($null -eq $script:DotfilesInteractiveConsole) {
+    $script:DotfilesInteractiveConsole = $IsWindows -and $Host.Name -eq 'ConsoleHost' -and
+        $psrl -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected
+}
+if (-not $psrl) { $psrl = Import-Module PSReadLine -PassThru -ErrorAction SilentlyContinue }
 if (-not $psrl) { return }
 
 Set-PSReadLineOption -EditMode Windows
-Set-PSReadLineOption -BellStyle None
-Set-PSReadLineOption -HistoryNoDuplicates
-Set-PSReadLineOption -HistorySearchCursorMovesToEnd
-Set-PSReadLineOption -MaximumHistoryCount 100000
-Set-PSReadLineOption -ShowToolTips
+Set-PSReadLineOption -BellStyle None -HistoryNoDuplicates -HistorySearchCursorMovesToEnd `
+    -MaximumHistoryCount 100000 -ShowToolTips
 
 #---------------------------------------------------------------------------------------
 # Predictive IntelliSense — the zsh-autosuggestions analogue

@@ -63,7 +63,7 @@ Each scenario validates:
 - ✅ Vim plugins installed (>10 plugins)
 
 ### Scenario-Specific
-- ✅ WSL scenarios: wslu package installed
+- ✅ WSL scenarios check Windows folder discovery and terminal directory reporting
 - ✅ Desktop scenarios: fonts installation marker
 
 ## Expected Output

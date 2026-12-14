@@ -6,12 +6,29 @@
 # variables that must exist for non-interactive sessions belong in the machine
 # environment (setx / System Properties), NOT here.
 #
-# Load order matters: PSReadLine before tools (tools bind keys on top of it),
+# Load order matters: PSReadLine before tool key bindings,
 # aliases last so they can shadow anything a module defined.
 #=======================================================================================
 
-# Non-interactive sessions (scripts, CI, `pwsh -c ...`) get nothing but a fast exit.
-if (-not [Environment]::UserInteractive -or $Host.Name -eq 'Default Host') { return }
+param([switch] $WarmStartupCache)
+
+# Skip service and embedded hosts. ConsoleHost also loads profiles for pwsh -Command.
+if (-not $WarmStartupCache -and (-not [Environment]::UserInteractive -or $Host.Name -eq 'Default Host')) { return }
+
+# Keep the first launch's measurements across reloads. Never print during startup.
+$script:TimeStartup = $env:DOTFILES_STARTUP_TIMING -eq '1' -and -not $global:DotfilesStartupMs
+if ($script:TimeStartup) {
+    $entered = [DateTime]::UtcNow
+    $script:StartupClock = [Diagnostics.Stopwatch]::StartNew()
+    $started = [Diagnostics.Process]::GetCurrentProcess().StartTime.ToUniversalTime()
+    $global:DotfilesStartupMs = [ordered]@{ BeforeProfile = [math]::Round(($entered - $started).TotalMilliseconds) }
+    $script:StartupMark = 0
+    function Add-DotfilesStartupTiming([string] $Stage) {
+        $now = $script:StartupClock.ElapsedMilliseconds
+        $global:DotfilesStartupMs[$Stage] = $now - $script:StartupMark
+        $script:StartupMark = $now
+    }
+}
 
 # $PSScriptRoot points at the directory of the file PowerShell *opened*, which for the
 # symlinked $PROFILE is ~/.config/powershell — not this repo. Resolve the link so the
@@ -78,185 +95,323 @@ $env:DOTFILES_ROOT = $script:DotfilesRoot
 # Helpers shared by the sourced fragments
 #---------------------------------------------------------------------------------------
 
-# ZSH's `(( $+commands[cmd] ))`.
-#
-# The obvious implementation — Get-Command -CommandType Application — rescans every
-# PATH directory on EVERY call and builds a full CommandInfo object. With ~25 probes
-# across tools.ps1 and aliases.ps1 that measured ~615ms of a ~680ms startup.
-#
-# Instead the PATH is enumerated exactly once, lazily, into a name -> path map. Startup
-# drops to roughly a tenth of that, and lookups afterwards are O(1).
-$script:PathCommandMap = $null
-
-function Get-PathCommandMap {
-    if ($null -ne $script:PathCommandMap) { return $script:PathCommandMap }
-
-    $map = [System.Collections.Generic.Dictionary[string, string]]::new(
-        [StringComparer]::OrdinalIgnoreCase)
-
-    # On Windows a bare name resolves through PATHEXT (fd -> fd.exe); on Unix the
-    # filename is the command name and the executable bit decides.
-    $pathExt = @()
-    if ($IsWindows) {
-        $raw = if ($env:PATHEXT) { $env:PATHEXT } else { '.COM;.EXE;.BAT;.CMD' }
-        $pathExt = $raw -split ';' | Where-Object { $_ }
-    }
-
-    foreach ($dir in ($env:PATH -split [IO.Path]::PathSeparator)) {
-        if ([string]::IsNullOrWhiteSpace($dir)) { continue }
-
-        try {
-            $files = [IO.Directory]::EnumerateFiles($dir)
-        } catch {
-            # Nonexistent or unreadable PATH entry — normal, skip it.
-            continue
-        }
-
-        foreach ($file in $files) {
-            $name = [IO.Path]::GetFileName($file)
-            if (-not $map.ContainsKey($name)) { $map[$name] = $file }
-
-            if ($IsWindows) {
-                $ext = [IO.Path]::GetExtension($name)
-                if ($ext -and ($pathExt -contains $ext)) {
-                    $stem = [IO.Path]::GetFileNameWithoutExtension($name)
-                    if (-not $map.ContainsKey($stem)) { $map[$stem] = $file }
-                }
-            }
-        }
-    }
-
-    $script:PathCommandMap = $map
-    return $map
+# Keep unchanged directory listings across PATH changes and profile reloads.
+if (-not $script:PathTimes) {
+    $script:PathFiles = @{}
+    $script:PathTimes = @{}
 }
 
-# The map is a snapshot of PATH as it stood at first probe. Anything that REWRITES PATH
-# mid-profile — `mise activate` in tools.ps1 is the only such thing today — must drop it,
-# or every later Test-Command still answers against the pre-activation PATH and reports
-# mise-managed tools (node, npm, nvim, …) as absent. Fragments are dot-sourced by this
-# file, so they share this scope and can call it directly.
 function Reset-PathCommandMap {
-    $script:PathCommandMap = $null
+    if (-not $IsWindows) { return }
+    $script:PathSnapshot = [string]$env:PATH
+    $script:ExtensionSnapshot = $env:PATHEXT
+    $script:PathExtensions = if ($env:PATHEXT) {
+        $env:PATHEXT.Split(';', [StringSplitOptions]::RemoveEmptyEntries)
+    } else { '.COM', '.EXE', '.BAT', '.CMD' }
+    $script:PathCommands = @{}
+    $stem = [Func[string,string]][IO.Path]::GetFileNameWithoutExtension
+    $script:PathDirs = foreach ($entry in $script:PathSnapshot.Split([IO.Path]::PathSeparator)) {
+        $dir = $entry.Trim('"')
+        if (-not $dir) { continue }
+        try {
+            $info = [IO.DirectoryInfo]::new($dir)
+            if (-not $info.Exists) { continue }
+            if ($script:PathTimes[$dir] -ne $info.LastWriteTimeUtc) {
+                $script:PathFiles[$dir] = [Linq.Enumerable]::ToLookup(
+                    [IO.Directory]::EnumerateFiles($dir), $stem, [StringComparer]::OrdinalIgnoreCase)
+                $script:PathTimes[$dir] = $info.LastWriteTimeUtc
+            }
+        } catch [UnauthorizedAccessException], [IO.IOException], [ArgumentException], [NotSupportedException] {
+            continue
+        }
+        $dir
+    }
 }
 
 function Test-Command {
     param([Parameter(Mandatory)][string] $Name)
-    return (Get-PathCommandMap).ContainsKey($Name)
+    return $null -ne (Get-CommandPath $Name)
 }
 
 function Get-CommandPath {
     param([Parameter(Mandatory)][string] $Name)
 
-    $map = Get-PathCommandMap
-    if ($map.ContainsKey($Name)) { return $map[$Name] }
+    if (-not $IsWindows) {
+        return $ExecutionContext.InvokeCommand.GetCommand($Name, 'Application').Path
+    }
+    if ([string]$env:PATH -ne $script:PathSnapshot -or $env:PATHEXT -ne $script:ExtensionSnapshot) {
+        Reset-PathCommandMap
+    } elseif ($script:PathCommands.ContainsKey($Name)) {
+        $cached = $script:PathCommands[$Name]
+        if ($cached -and [IO.File]::Exists($cached)) { return $cached }
+        # A tool can be installed or removed while this tab is open.
+        Reset-PathCommandMap
+    }
+
+    # A mise shim directory can contain both a Unix script and a Windows .cmd.
+    # Resolve extensions in PATHEXT order within each directory, before moving on.
+    # Only inspect extensions in directories that actually contain this name.
+    $stem = $Name
+    $extensions = $script:PathExtensions
+    if ([IO.Path]::GetExtension($Name) -in $extensions) {
+        $stem = [IO.Path]::GetFileNameWithoutExtension($Name)
+        $extensions = @([IO.Path]::GetExtension($Name))
+    }
+    foreach ($dir in $script:PathDirs) {
+        $files = $script:PathFiles[$dir]
+        if (-not $files.Contains($stem)) { continue }
+        foreach ($ext in $extensions) {
+            foreach ($candidate in $files[$stem]) {
+                if ([IO.Path]::GetExtension($candidate) -eq $ext -and [IO.File]::Exists($candidate)) {
+                    $script:PathCommands[$Name] = $candidate
+                    return $candidate
+                }
+            }
+        }
+    }
+    $script:PathCommands[$Name] = $null
     return $null
 }
 
-# Tool init scripts (`zoxide init`, `atuin init`, `oh-my-posh init`) cost a process spawn
-# each. PowerShell has no zi-turbo equivalent, so cache the generated script and re-run
-# the generator only when the tool binary itself changes.
-#
-# This returns the PATH TO the cached script rather than sourcing it, and callers must
-# dot-source the result themselves:
-#
-#     $init = Get-ToolInitScript -Name 'zoxide' -Generator { zoxide init powershell }
-#     if ($init) { . $init }
-#
-# That is not ceremony. Dot-sourcing *inside* this function would place the init
-# script's functions and aliases in the function's own scope, where they are discarded
-# the moment it returns — the tool would appear to load and then simply not exist.
+$script:PathSnapshot = $null
+
+# These generators embed session state, so each shell needs fresh output.
+# Starting a Windows app alias can itself block for longer than the generator.
+function Start-ToolInitProcess([string] $File, [string[]] $Arguments) {
+    if (-not $IsWindows -or $File -notlike '*.exe' -or $PWD.Provider.Name -ne 'FileSystem') {
+        # Command shims need PowerShell's launcher.
+        return @{ File = $File; Arguments = $Arguments }
+    }
+
+    $process = [Diagnostics.Process]::new()
+    $info = $process.StartInfo
+    $info.FileName = $File
+    foreach ($argument in $Arguments) { $info.ArgumentList.Add($argument) }
+    $info.WorkingDirectory = $PWD.ProviderPath
+    $info.RedirectStandardOutput = $true
+    $info.StandardOutputEncoding = [Text.Encoding]::UTF8
+    # Snapshot the environment before subsequent profile steps can change it.
+    $null = $info.Environment
+    # Only run the .NET method off-thread. PowerShell stays in this runspace.
+    $started = [Threading.Tasks.Task]::Run([Func[bool]]$process.Start)
+    return @{ Process = $process; Started = $started }
+}
+
+function Receive-ToolInitScript($Pending) {
+    $process = $Pending.Process
+    if ($process) {
+        try {
+            [void]$Pending.Started.GetAwaiter().GetResult()
+            # Drain the pipe before waiting for exit, including large mise scripts.
+            $code = $process.StandardOutput.ReadToEnd()
+            $process.WaitForExit()
+            $global:LASTEXITCODE = $process.ExitCode
+        } catch [ComponentModel.Win32Exception], [IO.IOException], [InvalidOperationException] {
+            Write-Warning "dotfiles: could not launch $($process.StartInfo.FileName): $($_.Exception.Message)"
+            return
+        } finally {
+            $process.Dispose()
+        }
+    } else {
+        if (-not [IO.File]::Exists($Pending.File)) { return }
+        $arguments = $Pending.Arguments
+        $code = & $Pending.File @arguments | Out-String
+    }
+    if ($LASTEXITCODE -eq 0) { return $code }
+}
+
+function Get-InitHash([string] $Text) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text))
+        return [BitConverter]::ToString($hash).Replace('-', '')
+    } finally { $sha.Dispose() }
+}
+
+function Test-ToolInitScript([string] $File, [string] $Signature) {
+    if (-not [IO.File]::Exists($File)) { return $false }
+    try { $text = [IO.File]::ReadAllText($File) }
+    catch [IO.IOException], [UnauthorizedAccessException] { return $false }
+    # A truncated script can still parse. Check every byte of the validated output.
+    $end = $text.IndexOf([char]10)
+    if ($end -ne 131) { return $false } # "# " + two SHA256 hex strings and one space
+    $header = $text.Substring(0, $end)
+    if ($Signature -and -not $header.StartsWith("# $Signature ")) { return $false }
+    return $header.EndsWith(" $(Get-InitHash $text.Substring($end + 1))")
+}
+
+# Callers dot-source the returned path or script block in their own scope so
+# aliases and functions survive the return from this helper.
 function Get-ToolInitScript {
     param(
-        [Parameter(Mandatory)][string] $Name,
-        [Parameter(Mandatory)][scriptblock] $Generator
+        [Parameter(Mandatory)][ValidatePattern('^[a-zA-Z0-9_.-]+$')][string] $Name,
+        [Parameter(Mandatory)][scriptblock] $Generator,
+        [string] $Variant,
+        [string] $ConfigFile
     )
 
     $exe = Get-CommandPath $Name
     if (-not $exe) { return $null }
 
-    $cacheRoot = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $HOME '.cache' }
-    $cacheDir = Join-Path $cacheRoot 'dotfiles-pwsh'
-    if (-not (Test-Path $cacheDir)) {
-        New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+    $stamp = [IO.FileInfo]::new($exe)
+    if (-not $stamp.Exists) { return }
+    $cacheRoot = if ($IsWindows -and $env:LOCALAPPDATA) { $env:LOCALAPPDATA }
+                 elseif ($env:XDG_CACHE_HOME) { $env:XDG_CACHE_HOME }
+                 else { [IO.Path]::Combine($HOME, '.cache') }
+    $cacheDir = [IO.Path]::Combine($cacheRoot, 'dotfiles-pwsh')
+    # Atuin reads settings during generation. Identical configs in disposable
+    # history directories should reuse one entry even when their paths differ.
+    $config = ''
+    if ($ConfigFile -and [IO.File]::Exists($ConfigFile)) {
+        try { $config = [IO.File]::ReadAllText($ConfigFile) }
+        catch [IO.IOException], [UnauthorizedAccessException] { return }
     }
+    $identity = [Environment]::MachineName, $PSVersionTable.PSVersion,
+        [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture, $stamp.FullName, $Variant, $config
+    $key = Get-InitHash ($identity -join [char]0)
+    $cacheFile = [IO.Path]::Combine($cacheDir, "$Name-$key.ps1")
+    $signature = Get-InitHash "$($stamp.LastWriteTimeUtc.Ticks):$($stamp.Length):$Generator"
+    if (Test-ToolInitScript $cacheFile $signature) { return $cacheFile }
 
-    # Key on the binary's identity, so an upgrade invalidates the cache automatically.
-    $stamp = Get-Item $exe
-    $key = "{0}-{1}-{2}" -f $Name, $stamp.LastWriteTimeUtc.Ticks, $stamp.Length
-    $cacheFile = Join-Path $cacheDir "${key}.ps1"
-
-    if (Test-Path $cacheFile) { return $cacheFile }
-
-    # A generator can be a mise shim, and running a shim installs every missing tool in the
-    # config first. Profile load must never start an install: a toolchain that failed to
-    # install made every `reload` retry it and print the failure. Restored in finally.
-    $previousAutoInstall = $env:MISE_EXEC_AUTO_INSTALL
-    $env:MISE_EXEC_AUTO_INSTALL = '0'
-    $global:LASTEXITCODE = 0
+    # Serialize cold starts before spawning a generator. A stalled tab cannot
+    # block the entire profile, and atomic rename also works without a mutex.
+    $mutex = $null
+    $locked = $false
     try {
-        $generated = & $Generator | Out-String
-    } catch {
-        Write-Warning "dotfiles: '${Name}' init failed: $($_.Exception.Message)"
-        return $null
+        try {
+            $mutex = [Threading.Mutex]::new($false, "dotfiles-pwsh-$key")
+            $locked = $mutex.WaitOne(2000)
+        } catch [Threading.AbandonedMutexException] { $locked = $true }
+        catch [UnauthorizedAccessException], [IO.IOException], [PlatformNotSupportedException] { }
+        if (Test-ToolInitScript $cacheFile $signature) { return $cacheFile }
+
+        # A shim must never auto-install missing tools during profile load.
+        $previousAutoInstall = $env:MISE_EXEC_AUTO_INSTALL
+        $env:MISE_EXEC_AUTO_INSTALL = '0'
+        $global:LASTEXITCODE = 0
+        try {
+            $generated = & $Generator $exe | Out-String
+        } catch {
+            Write-Warning "dotfiles: '${Name}' init failed: $($_.Exception.Message)"
+            return
+        } finally {
+            $env:MISE_EXEC_AUTO_INSTALL = $previousAutoInstall
+        }
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($generated)) { return }
+        $parseErrors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput($generated, [ref]$null, [ref]$parseErrors)
+        if ($parseErrors -or -not $ast.EndBlock.Statements.Count) {
+            Write-Warning "dotfiles: '${Name}' generated an invalid init script"
+            return
+        }
+
+        $tempFile = [IO.Path]::Combine($cacheDir, [IO.Path]::GetRandomFileName())
+        try {
+            $null = [IO.Directory]::CreateDirectory($cacheDir)
+            $header = "# $signature $(Get-InitHash $generated)" + [char]10
+            [IO.File]::WriteAllText($tempFile, $header + $generated)
+            [IO.File]::Move($tempFile, $cacheFile, $true)
+            return $cacheFile
+        } catch [IO.IOException], [UnauthorizedAccessException] {
+            Remove-Item -LiteralPath $tempFile -Force -ErrorAction Ignore
+            if ((Get-ExecutionPolicy) -notin 'Restricted', 'AllSigned') { return $ast.GetScriptBlock() }
+        }
     } finally {
-        $env:MISE_EXEC_AUTO_INSTALL = $previousAutoInstall
+        if ($locked) { $mutex.ReleaseMutex() }
+        if ($mutex) { $mutex.Dispose() }
     }
-    # A failed generator's partial output must not be cached as the tool's init script.
-    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($generated)) { return $null }
-
-    # Nor may output that does not parse. A cache hit is never re-checked (parsing every
-    # cached script costs ~70 ms per start), so a broken file written here would fail on
-    # every start until the tool binary changed. Checking once, at write time, is cheap.
-    $parseErrors = $null
-    [void][System.Management.Automation.Language.Parser]::ParseInput($generated, [ref]$null, [ref]$parseErrors)
-    if ($parseErrors) {
-        Write-Warning "dotfiles: '${Name}' init script does not parse ($($parseErrors[0].Message)); not cached."
-        return $null
-    }
-
-    # Only now drop stale generations, so a failed run above costs no working cache entry.
-    # Never the current key: a shell starting alongside this one may already have published
-    # it and be dot-sourcing it right now.
-    Get-ChildItem -Path $cacheDir -Filter "${Name}-*.ps1" -ErrorAction SilentlyContinue |
-        Where-Object FullName -ne $cacheFile |
-        Remove-Item -Force -ErrorAction SilentlyContinue
-
-    # Write a per-process temp file and rename it into place. Shells that start together
-    # (Windows Terminal restoring tabs) all miss the cache and all regenerate; with
-    # Set-Content straight onto the shared path, gh's cache once came out as a partial copy
-    # with a whole second copy spliced into it: "Missing closing '}'" on every start. A
-    # rename is atomic, so readers see a complete file or none. The .tmp suffix keeps it
-    # out of the *.ps1 cleanup above.
-    $tempFile = Join-Path $cacheDir "${key}.${PID}.tmp"
-    Set-Content -LiteralPath $tempFile -Value $generated -Encoding UTF8
-    try {
-        Move-Item -LiteralPath $tempFile -Destination $cacheFile -Force -ErrorAction Stop
-    } catch {
-        # Another shell published this key first and holds it open; its copy is just as good.
-        Remove-Item -LiteralPath $tempFile -Force -ErrorAction SilentlyContinue
-        if (-not (Test-Path -LiteralPath $cacheFile)) { return $null }
-    }
-    return $cacheFile
 }
 
 #---------------------------------------------------------------------------------------
 # Fragments
 #---------------------------------------------------------------------------------------
 
-# hooks.ps1 last of the five: it registers a LocationChangedAction that zoxide's `cd`
+# hooks.ps1 runs last. It registers a LocationChangedAction that zoxide's `cd`
 # (installed in tools.ps1) triggers, and aliases.ps1 may define functions it calls.
-#
-# maintain.ps1 sits after aliases.ps1 because it calls `dotsync` and `Get-DotfilesSource`
-# from there. Ordering is not strictly required — PowerShell resolves function calls at
-# invocation time, not definition time — but declaring after the dependency keeps the
-# file readable in load order.
 $script:LoadedFragments = 0
-foreach ($fragment in @('psreadline.ps1', 'tools.ps1', 'aliases.ps1', 'maintain.ps1', 'hooks.ps1')) {
+if ($script:TimeStartup) { Add-DotfilesStartupTiming 'Setup' }
+
+# Start generation before tools.ps1 sets up the environment for the live hook.
+$miseExe = $null
+$miseInit = $null
+$toolsPath = Join-Path $script:ProfileDir 'tools.ps1'
+$hasTools = [IO.File]::Exists($toolsPath)
+if ($hasTools) {
+    $miseExe = Get-CommandPath 'mise'
+}
+if ($miseExe) {
+    $miseConfig = Join-Path $script:DotfilesRoot 'config/mise/config.toml'
+    if (-not $env:MISE_CONFIG_FILE -and [IO.File]::Exists($miseConfig)) {
+        $env:MISE_CONFIG_FILE = $miseConfig
+    }
+    # Even with the OS gate, resolving this plugin runs a bash script on Windows.
+    if (-not $env:MISE_DISABLE_TOOLS) { $env:MISE_DISABLE_TOOLS = 'asdf:mise-plugins/mise-vim' }
+    if (-not $env:MISE_WINDOWS_SHIM_MODE) { $env:MISE_WINDOWS_SHIM_MODE = 'file' }
+    if (-not $WarmStartupCache) { $miseInit = Start-ToolInitProcess $miseExe @('activate', 'pwsh') }
+}
+
+if ($WarmStartupCache) {
+    # Maintenance runs this file in a fresh process against the just-deployed code.
+    # Skip interactive hooks, local overrides and any project-specific activation.
+    $ErrorActionPreference = 'Stop'
+    . $toolsPath
+    return
+}
+
+if ($script:TimeStartup) { Add-DotfilesStartupTiming 'PathAndMiseStart' }
+$loadReadLine = {
+    $psrlPath = Join-Path $script:ProfileDir 'psreadline.ps1'
+    if ([IO.File]::Exists($psrlPath)) {
+        . $psrlPath
+        $script:LoadedFragments++
+        if ($script:TimeStartup) { Add-DotfilesStartupTiming 'psreadline.ps1' }
+    }
+}
+
+# tools.ps1 loads the editor during the first directory hook. Keep it
+# available even in a partial deployment without the tool integrations.
+if ($hasTools) {
+    try {
+        . $toolsPath
+        $script:LoadedFragments++
+        if ($script:TimeStartup) { Add-DotfilesStartupTiming 'Completers' }
+    } finally {
+        # Drain the generator even when loading the fragment itself fails.
+        if ($miseInit) { $null = Receive-ToolInitScript $miseInit }
+    }
+} else { . $loadReadLine }
+
+foreach ($fragment in @('aliases.ps1', 'hooks.ps1')) {
     $path = Join-Path $script:ProfileDir $fragment
-    if (Test-Path -LiteralPath $path) {
+    if ([IO.File]::Exists($path)) {
         . $path
         $script:LoadedFragments++
+        if ($script:TimeStartup) { Add-DotfilesStartupTiming $fragment }
     }
+}
+
+# Expose the switches for Tab completion before loading the maintenance helpers.
+$script:MaintainPath = Join-Path $script:ProfileDir 'maintain.ps1'
+if ([IO.File]::Exists($script:MaintainPath)) {
+    function script:maintain {
+        [CmdletBinding()]
+        param(
+            [switch] $Install,
+            [switch] $NoInstall,
+            [switch] $SkipCleanup,
+            [switch] $Elevate,
+            [switch] $NoElevate,
+            [switch] $Help
+        )
+
+        $loader = $function:maintain
+        . $script:MaintainPath
+        if ($function:maintain -eq $loader) {
+            throw "Unable to load maintenance from $script:MaintainPath"
+        }
+        maintain @PSBoundParameters
+    }
+    Set-Alias -Name update-all -Value maintain -Scope Global -Force
 }
 
 # Never fail silently again. A wrong ProfileDir used to leave a shell that looked normal
@@ -268,4 +423,22 @@ if ($script:LoadedFragments -eq 0) {
 
 # Machine-specific overrides — gitignored, mirrors config/zsh/local.zsh. Always last.
 $localProfile = Join-Path $script:ProfileDir 'local.ps1'
-if (Test-Path $localProfile) { . $localProfile }
+if ([IO.File]::Exists($localProfile)) { . $localProfile }
+
+if ($script:TimeStartup) {
+    Add-DotfilesStartupTiming 'local.ps1'
+    $global:DotfilesStartupMs.ProfileTotal = $script:StartupClock.ElapsedMilliseconds
+    # Restore the actual prompt before calling it so later redraws pay nothing.
+    $global:DotfilesFirstPrompt = $function:prompt
+    function global:prompt {
+        $function:global:prompt = $global:DotfilesFirstPrompt
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        try { & $global:DotfilesFirstPrompt }
+        finally {
+            $global:DotfilesStartupMs.FirstPrompt = $clock.ElapsedMilliseconds
+            $script:StartupClock.Stop()
+            $global:DotfilesStartupMs.ProcessToPrompt = $global:DotfilesStartupMs.BeforeProfile + $script:StartupClock.ElapsedMilliseconds
+            $global:DotfilesFirstPrompt = $null
+        }
+    }
+}

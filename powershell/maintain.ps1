@@ -6,7 +6,7 @@
 # fragment for the same reason: a six-phase maintenance run with log rotation and a
 # bootstrap prompt is a subsystem, not an alias.
 #
-# Sourced by: profile.ps1, between aliases.ps1 and hooks.ps1.
+# Sourced on first use by the maintain function in profile.ps1.
 #
 # The phases are NOT a 1:1 port. zsh's phases 1/4/5 are apt/snap/flatpak, container
 # hygiene and Linux cache paths — none of which exist here. What carries over is the
@@ -23,7 +23,7 @@
 #   1. Package managers      winget, scoop (+bucket/self update), chocolatey
 #   2. Runtimes & modules    PowerShell modules, mise, rustup, gh extensions, Claude Code
 #   3. Global packages       npm, pnpm, yarn, uv, pipx, cargo, atuin sync
-#   4. Dotfiles deployment   refresh the local-disk copy from the repo (`dotsync`)
+#   4. Dotfiles deployment   refresh the local copy and warm PowerShell caches
 #   5. Cleanup & caches      mise prune, scoop/npm/pnpm/yarn/pip/uv/go caches, %TEMP% older than 30d
 #   6. Health & integrity    PATH shadows, dead PATH entries, pending reboot, disk report
 #
@@ -374,6 +374,29 @@ function script:Format-MaintainBytes {
     return '{0}{1:N1} {2}' -f $sign, $value, $units[$i]
 }
 
+# Load the deployed generators after sync, even if this tab still has older
+# functions. Keep changes to PATH and other tool settings in the child.
+function script:Update-MaintainStartupCache {
+    $info = [Diagnostics.ProcessStartInfo]::new("$PSHOME\pwsh.exe")
+    $info.WorkingDirectory = $HOME
+    $info.RedirectStandardOutput = $true
+    $entry = Join-Path $script:ProfileDir 'profile.ps1'
+    foreach ($arg in '-NoLogo', '-NoProfile', '-NonInteractive', '-File', $entry, '-WarmStartupCache') {
+        $info.ArgumentList.Add($arg)
+    }
+    $child = [Diagnostics.Process]::Start($info)
+    try {
+        $output = $child.StandardOutput.ReadToEndAsync()
+        if (-not $child.WaitForExit(30000)) {
+            $child.Kill($true)
+            throw 'PowerShell cache warmup timed out after 30s'
+        }
+        # A tool may have left a background process holding the output pipe.
+        if ($output.Wait(1000)) { $output.Result.TrimEnd() }
+        if ($child.ExitCode) { throw "PowerShell cache warmup exited with $($child.ExitCode)" }
+    } finally { $child.Dispose() }
+}
+
 #---------------------------------------------------------------------------------------
 # Usage
 #---------------------------------------------------------------------------------------
@@ -386,7 +409,7 @@ Full-spectrum Windows maintenance — update, sync, clean, and verify — in six
   1. Package managers      winget upgrade --all, scoop update/cleanup, chocolatey
   2. Runtimes & modules    PowerShell modules, mise, rustup, gh extensions, Claude Code
   3. Global packages       npm, pnpm, yarn, uv, pipx, cargo, atuin sync
-  4. Dotfiles deployment   refresh %LOCALAPPDATA%\dotfiles from the repo (dotsync)
+  4. Dotfiles deployment   refresh %LOCALAPPDATA%\dotfiles and warm PowerShell caches
   5. Cleanup & caches      mise prune, scoop/npm/pnpm/yarn/pip/uv/go caches, %TEMP% older than 30 days
   6. Health & integrity    PATH shadows, dead PATH entries, pending reboot, disk report
 
@@ -426,7 +449,8 @@ up changed paths and completers.
 # maintain
 #---------------------------------------------------------------------------------------
 
-function maintain {
+# Replace the initial function in the profile's scope for subsequent calls.
+function script:maintain {
     [CmdletBinding()]
     param(
         [switch] $Install,
@@ -735,6 +759,7 @@ function maintain {
         #-------------------------------------------------------------------------------
         Write-MaintainPhase '[4/6] Dotfiles deployment'
 
+        $syncStep = "profile sync from ${repoSource}"
         if (-not $repoSource) {
             Write-MaintainStepSkipped 'no .source marker — run install.ps1 first'
         } elseif (-not (Test-Path -LiteralPath $repoSource)) {
@@ -742,7 +767,13 @@ function maintain {
             # native Windows shell.
             Write-MaintainStepSkipped "repo '${repoSource}' unreachable (is WSL running?)"
         } else {
-            Invoke-MaintainStep "profile sync from ${repoSource}" { dotsync }
+            Invoke-MaintainStep $syncStep { dotsync }
+        }
+
+        # Tool upgrades can invalidate caches even if the repo was offline.
+        if ($IsWindows -and $syncStep -notin $script:MaintainFailures -and
+            [IO.File]::Exists("$script:ProfileDir\tools.ps1")) {
+            Invoke-MaintainStep 'PowerShell cache warmup' { Update-MaintainStartupCache }
         }
 
         #-------------------------------------------------------------------------------

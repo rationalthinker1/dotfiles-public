@@ -20,6 +20,16 @@
 # something else (or by a re-source of this file appending a duplicate).
 $script:DotfilesLocationHandlers = @()
 
+# Oh My Posh replaces zoxide's prompt wrapper. Keep directory tracking alive
+# without running the zoxide hook on every prompt redraw.
+if (${function:__zoxide_hook} -and (Get-Module oh-my-posh-core)) {
+    $script:DotfilesLocationHandlers += {
+        $savedExitCode = $global:LASTEXITCODE
+        try { $null = __zoxide_hook }
+        finally { $global:LASTEXITCODE = $savedExitCode }
+    }
+}
+
 # --------------------------------------------------------------------------------------
 # Auto-activate a Python virtualenv on entering its project directory.
 #
@@ -71,7 +81,12 @@ $script:DotfilesLocationHandlers += {
 # One handler throwing must not kill the others, or take the prompt down with it — a
 # broken .dirrc would otherwise make every subsequent cd print an error.
 # --------------------------------------------------------------------------------------
-$ExecutionContext.SessionState.InvokeCommand.LocationChangedAction = {
+$invoke = $ExecutionContext.SessionState.InvokeCommand
+$existing = $invoke.LocationChangedAction
+if ($global:DotfilesLocationAction) {
+    $existing = [Delegate]::Remove($existing, $global:DotfilesLocationAction)
+}
+$global:DotfilesLocationAction = [EventHandler[System.Management.Automation.LocationChangedEventArgs]] {
     param($currentSession, $newLocation)
 
     foreach ($handler in $script:DotfilesLocationHandlers) {
@@ -79,3 +94,4 @@ $ExecutionContext.SessionState.InvokeCommand.LocationChangedAction = {
         catch { Write-Warning "dotfiles hook: $($_.Exception.Message)" }
     }
 }
+$invoke.LocationChangedAction = [Delegate]::Combine($existing, $global:DotfilesLocationAction)
