@@ -243,7 +243,8 @@ check_pwsh_sync() (
         source "$HOME/.dotfiles/config/zsh/functions/maintain.zsh"
         src="$1/source"
         dest="$1/windows copy"
-        mkdir -p "$src/powershell" "$src/config/atuin" "$dest/powershell"
+        mkdir -p "$src/powershell" "$src/config/atuin" "$src/config/shared" "$dest/powershell"
+        print -rl -- config/atuin config/shared > "$src/config/shared/deploy.txt"
         print profile > "$src/powershell/profile.ps1"
         print skip > "$src/powershell/local.ps1"
         print mine > "$dest/powershell/local.ps1"
@@ -253,6 +254,7 @@ check_pwsh_sync() (
         print two > "$src/config/atuin/config.toml"
         maintain::sync_pwsh "$src" "$dest" || exit 1
         [[ "$dest/powershell/profile.ps1" -ef "$1/original" &&
+           -f "$dest/config/shared/deploy.txt" &&
            $(<"$dest/config/atuin/config.toml") == two &&
            $(<"$dest/powershell/local.ps1") == mine ]] || exit 1
         print tools > "$dest/powershell/tools.ps1"
@@ -295,7 +297,7 @@ check_zsh_startup() (
     bin="$fixture/.local/bin"
     cache="$fixture/cache dir"
     mkdir -p "$config/completions" "$bin" || return 1
-    cp "$src/.zshenv" "$src/.zshrc" "$src/hooks.zsh" "$config/" || return 1
+    cp "$src/.zshenv" "$src/.zshrc" "$src/hooks.zsh" "$src/shared-keys.zsh" "$config/" || return 1
     cp "$src/completions/_ref" "$config/completions/" || return 1
     printf '%s\n' '#!/bin/sh' 'touch "$HOME/network"; exit 1' > "$bin/curl"
     printf '%s\n' '#!/bin/sh' 'echo run >> "$HOME/calls"' 'echo "export KITTY_TEST=ok"' > "$bin/kitty"

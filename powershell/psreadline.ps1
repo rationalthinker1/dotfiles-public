@@ -37,8 +37,6 @@ if ($psrl.Version -ge [version]'2.2.0' -and -not [Console]::IsOutputRedirected) 
     #   Set-PSReadLineOption -PredictionViewStyle ListView
     Set-PSReadLineOption -PredictionViewStyle InlineView
 
-    # Accept the inline suggestion word-by-word, like zsh-autosuggestions' forward-word.
-    Set-PSReadLineKeyHandler -Key 'Ctrl+f' -Function ForwardWord
     Set-PSReadLineKeyHandler -Key 'Alt+Enter' -Function AcceptSuggestion
 }
 
@@ -46,34 +44,8 @@ if ($psrl.Version -ge [version]'2.2.0' -and -not [Console]::IsOutputRedirected) 
 # Key bindings
 #---------------------------------------------------------------------------------------
 
-# Prefix history search on the arrow keys — the single most useful ZSH habit to keep.
-Set-PSReadLineKeyHandler -Key 'UpArrow'   -Function HistorySearchBackward
-Set-PSReadLineKeyHandler -Key 'DownArrow' -Function HistorySearchForward
-
-# Readline muscle memory that Windows edit mode does not bind by default.
-Set-PSReadLineKeyHandler -Key 'Ctrl+w'     -Function BackwardKillWord
-Set-PSReadLineKeyHandler -Key 'Ctrl+u'     -Function BackwardDeleteLine
-Set-PSReadLineKeyHandler -Key 'Ctrl+a'     -Function BeginningOfLine
-Set-PSReadLineKeyHandler -Key 'Ctrl+e'     -Function EndOfLine
-Set-PSReadLineKeyHandler -Key 'Alt+Backspace' -Function BackwardKillWord
-
-# The rest of the emacs kill-ring pair bound in .zshrc:269-278. Ctrl+k/Ctrl+y are the
-# half that Windows edit mode leaves unbound.
-Set-PSReadLineKeyHandler -Key 'Ctrl+k'     -Function KillLine
-Set-PSReadLineKeyHandler -Key 'Ctrl+y'     -Function Yank
-
-# Word-wise movement on Ctrl+arrows, matching .zshrc:281-284.
-Set-PSReadLineKeyHandler -Key 'Ctrl+LeftArrow'  -Function BackwardWord
-Set-PSReadLineKeyHandler -Key 'Ctrl+RightArrow' -Function ForwardWord
-
-# Menu completion instead of cycling — the closest built-in analogue to fzf-tab.
-# PSFzf overrides this in tools.ps1 when it is installed.
-Set-PSReadLineKeyHandler -Key 'Tab'       -Function MenuComplete
-Set-PSReadLineKeyHandler -Key 'Shift+Tab' -Function TabCompletePrevious
-
-# Ctrl+R stays on the built-in reverse search here; atuin rebinds it in tools.ps1
-# when present. Keeping the fallback means history search always works.
-Set-PSReadLineKeyHandler -Key 'Ctrl+r' -Function ReverseSearchHistory
+# Atuin and PSFzf can replace the fallback search and completion bindings.
+. "$PSScriptRoot/shared-keys.ps1"
 
 #---------------------------------------------------------------------------------------
 # Don't persist obviously sensitive command lines to the history file

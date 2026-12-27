@@ -32,25 +32,25 @@ foreach ($builtinAlias in @(
 if (Test-Command 'eza') {
     # Splatting only accepts an unqualified variable name (@name), never a scope-
     # qualified one (@script:name), so each function copies the base into a local first.
-    $global:EzaBase = @('--color=auto', '--long', '--header', '--group', '--group-directories-first')
-
     function l   { $o = $global:EzaBase; eza @o @args }
     function ll  { $o = $global:EzaBase; eza @o --all @args }
     function lls { $o = $global:EzaBase; eza @o --all --sort size @args }
     function lt  { $o = $global:EzaBase; eza @o --all --reverse --sort oldest @args }
     function ld  { $o = $global:EzaBase; eza @o --all --only-dirs @args }
-    function ls  { eza --color=auto --group-directories-first @args }
+    function ls  { $o = $global:EzaShort; eza @o @args }
 
-    # Dotfiles only — config/zsh/aliases.zsh:268. A period is legal in a PowerShell
-    # function name, so this defines and invokes as plain `l.`.
-    function l. { $o = $global:EzaBase; eza @o --list-dirs .* @args }
+    # Unlike Zsh, PowerShell passes .* literally to native commands.
+    function l. {
+        $dots = @(Get-ChildItem -Force -Name -Filter '.*')
+        if ($dots) { $o = $global:EzaBase; eza @o --all --list-dirs @dots @args }
+    }
 
     # Tree views. `tree` keeps its level-2 default; the llt family matches the zsh
     # depth ladder (config/zsh/aliases.zsh:262-266).
-    function tree  { eza --color=auto --tree --level=2 --group-directories-first @args }
-    function llt   { eza --color=auto --tree --level=2 --git-ignore --ignore-glob=.git @args }
-    function lllt  { eza --color=auto --tree --level=3 --git-ignore --ignore-glob=.git @args }
-    function llllt { eza --color=auto --tree --level=4 --git-ignore --ignore-glob=.git @args }
+    function tree  { $o = $global:EzaShort; eza @o --tree --level=2 @args }
+    function llt   { $o = $global:EzaBase + $global:EzaTree; eza @o --level=2 @args }
+    function lllt  { $o = $global:EzaBase + $global:EzaTree; eza @o --level=3 @args }
+    function llllt { $o = $global:EzaBase + $global:EzaTree; eza @o --level=4 @args }
 } else {
     function l  { Get-ChildItem @args }
     function ll { Get-ChildItem -Force @args }
@@ -70,7 +70,11 @@ if (Test-Command 'bat') {
 }
 
 if (Test-Command 'rg')    { function grep { rg @args } }
-if (Test-Command 'fd')    { function find { fd @args } }
+if (Test-Command 'fd') {
+    function find { fd @args }
+    function fdf { $o = $global:FdBase; fd @o --type f @args }
+    function fdd { $o = $global:FdBase; fd @o --type d @args }
+}
 if (Test-Command 'dust')  { function du   { dust @args } }
 if (Test-Command 'duf')   { function df   { duf @args } }
 if (Test-Command 'procs') { function ps   { procs @args } } else { function ps { Get-Process @args } }
@@ -212,21 +216,10 @@ function mkcd {
 # undefined here rather than bound to a different operation than it has in zsh.
 #---------------------------------------------------------------------------------------
 
-function gs { git status @args }
-function gc { git commit -am @args }
+. "$PSScriptRoot/shared-aliases.ps1"
 function gd { git diff @args }
 function gl { git log --graph --oneline --decorate --all @args }
 function ga { git add @args }
-function gcheck { git checkout @args }
-
-# Staging
-function gaa { git add --all @args }
-function gap { git add --patch @args }
-function grst { git restore --staged @args }   # `grs` belongs to forgit::restore
-
-# Committing
-function gcam { git commit -a --amend @args }
-function gcan { git commit --amend --no-edit @args }
 
 # Conventional-commit helper. Usage: gcm feat add user authentication
 function gcm {
@@ -235,15 +228,9 @@ function gcm {
 }
 
 # Branches
-function b { git branch @args }
-function c { git checkout @args }
-function gcob { git checkout -b @args }
 function gcom { git checkout master; if ($LASTEXITCODE -ne 0) { git checkout main } }
 
 # Fetching, pulling, pushing
-function gf  { git fetch @args }
-function gfa { git fetch --all @args }
-function gfp { git fetch --prune @args }
 function gp  { git pull @args }
 function gpl { git pull @args }
 
@@ -254,23 +241,8 @@ function gpu {
     if ($tracked) { git push @args } else { git push -u origin $branch @args }
 }
 
-# Log
-function glg  { git log --graph --oneline --decorate @args }
-function glga { git log --graph --oneline --decorate --all @args }
-function glgp { git log -p @args }
-
-# Stash
-function gst  { git stash @args }
-function gstp { git stash pop @args }
-function gstl { git stash list @args }
-function gsts { git stash show -p @args }
-
-# Reset. `ghard` (git reset --hard) is deliberately absent: in zsh it routes through
-# git_reset for a confirmation prompt, and an unguarded copy here would be a footgun.
-function grsoft { git reset --soft @args }
-
 # Work in progress
-function gwip { git add -A; git commit -m 'WIP' --no-verify }
+function gwip { git add -A && git commit -m 'WIP' --no-verify }
 function gunwip {
     if ((git log -1 --pretty=%B) -match 'WIP') { git reset HEAD~1 }
 }
@@ -350,6 +322,28 @@ function git-clone {
     else { Write-Warning "git-clone: cloned, but could not resolve directory '${dir}'" }
 }
 
+# Resolve a pasted GitHub URL without replacing Oh My Posh's Enter handler.
+# Leave scripts and ordinary missing commands to the existing resolver.
+if ($script:DotfilesInteractiveConsole -and -not $script:GitCloneResolverInstalled) {
+    $script:PreviousCommandNotFound = $ExecutionContext.InvokeCommand.CommandNotFoundAction
+    $ExecutionContext.InvokeCommand.CommandNotFoundAction = {
+        param($name, $event)
+        if ($name -cmatch '\Agit@github\.com:[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9_.-]+\.git\z') {
+            $event.CommandScriptBlock = {
+                $url = $MyInvocation.InvocationName
+                if ($MyInvocation.ScriptName -or $args.Count -or $MyInvocation.Line.Trim() -cne $url) {
+                    throw 'Paste the GitHub SSH URL on its own line or use git-clone with arguments.'
+                }
+                git-clone $url
+            }
+            $event.StopSearch = $true
+        } elseif ($script:PreviousCommandNotFound) {
+            $script:PreviousCommandNotFound.Invoke($name, $event)
+        }
+    }
+    $script:GitCloneResolverInstalled = $true
+}
+
 function gpuf { git push --force @args }
 
 # Stage everything and hand the commit message to Claude Code.
@@ -389,6 +383,12 @@ function which {
     }
     if ($cmd.Source) { return $cmd.Source }
     return $cmd.Definition
+}
+
+function doctor {
+    $python = Get-CommandPath 'python'
+    if (-not $python) { Write-Error 'doctor requires Python 3.11+'; return }
+    & $python -I "$env:DOTFILES_ROOT/scripts/doctor-tools.py"
 }
 
 function myip { (Invoke-RestMethod -Uri 'https://api.ipify.org').Trim() }
@@ -509,6 +509,16 @@ function dotsync {
     }
 
     $ErrorActionPreference = 'Stop'
+    $generator = Join-Path $src 'scripts/generate-tool-defaults.py'
+    if ([IO.File]::Exists($generator)) {
+        $python = Get-CommandPath 'python'
+        if ($python -and $python -notlike '*\Microsoft\WindowsApps\python.exe') {
+            & $python -I $generator
+            if ($LASTEXITCODE) { throw 'dotsync: could not generate shared tool defaults' }
+        } else {
+            Write-Warning 'dotsync: Python unavailable, using the checked-in tool defaults'
+        }
+    }
     # Globbed, not listed — see install.ps1 §3. A hardcoded list here cannot deploy a
     # fragment added after the running aliases.ps1 was copied, which is the one case that
     # matters: the new fragment is exactly what you are trying to sync.
@@ -520,7 +530,7 @@ function dotsync {
                     Where-Object { $_.Name -match '\.(ps1|omp\.json)$' -and $_.Name -notin @('local.ps1', 'install.ps1') })) {
         $n += Sync-Dotfile $f.FullName (Join-Path $script:ProfileDir $f.Name)
     }
-    foreach ($rel in 'config/ripgrep/.ripgreprc', 'config/mise/config.toml', 'config/atuin', 'config/zsh/references') {
+    foreach ($rel in (Get-Content -LiteralPath "$src/config/shared/deploy.txt")) {
         $from = Join-Path $src $rel
         if (-not (Test-Path -LiteralPath $from)) { continue }
         foreach ($f in (Get-ChildItem -LiteralPath $from -File -Recurse -Force)) {
@@ -682,8 +692,12 @@ if (Test-Command 'docker') {
 
     function dc {
         $ip = Get-DockerHostIp
-        if ($ip) { $env:IP_ADDRESS = $ip }
-        docker compose @args
+        if (-not $ip) { docker compose @args; return }
+        $previous = $env:IP_ADDRESS
+        try {
+            $env:IP_ADDRESS = $ip
+            docker compose @args
+        } finally { $env:IP_ADDRESS = $previous }
     }
 
     function dcu {
@@ -694,8 +708,6 @@ if (Test-Command 'docker') {
     }
 
     function dce   { dc exec @args }
-    function dclo  { dc logs -tf @args }
-    function dcp   { dc ps @args }
 
     function script:Get-DcContainerId {
         param([Parameter(Mandatory)][string] $Service)
@@ -718,11 +730,6 @@ if (Test-Command 'docker') {
 
     function dceb  { dexec @args /bin/bash }
     function dcebr { drexec @args /bin/bash }
-
-    function dl  { docker ps -l -q @args }
-    function dps { docker ps @args }
-    function dpa { docker ps -a @args }
-    function di  { docker images @args }
 
     function dip {
         docker inspect --format '{{.Name}} {{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' `
@@ -775,46 +782,6 @@ function Invoke-Editor {
     & $exe @flags @Path
 }
 
-#---------------------------------------------------------------------------------------
-# Node — npm / yarn / pnpm, mirroring config/zsh/aliases.zsh:623-665
-#
-# Unguarded on purpose. These are one-line pass-throughs, and a "npm is not recognised"
-# from the shell is a clearer error than a missing function; guarding each on
-# Test-Command would also hide them when a version manager puts npm on PATH later.
-#---------------------------------------------------------------------------------------
-
-# npm
-function ni   { npm install @args }
-function nid  { npm install --save-dev @args }
-function nig  { npm install -g @args }
-function nrd  { npm run dev @args }
-function nrb  { npm run build @args }
-function nrs  { npm run start @args }
-function nrt  { npm run test @args }
-function nrl  { npm run lint @args }
-function nrf  { npm run format @args }
-function nci  { npm ci @args }                  # clean install from package-lock.json
-function ncc  { npm cache clean --force @args }
-function nou  { npm outdated @args }
-function nup  { npm update @args }
-
-# yarn
-function yi    { yarn install @args }
-function yag   { yarn global add @args }
-function yrm   { yarn remove @args }
-function yup   { yarn upgrade @args }
-function yui   { yarn upgrade-interactive @args }
-function yout  { yarn outdated @args }
-function ycc   { yarn cache clean @args }
-function yd    { yarn dev @args }
-function yb    { yarn build @args }
-
-# pnpm
-function pi    { pnpm install @args }
-function pna   { pnpm add @args }
-function pnad  { pnpm add -D @args }
-function pr    { pnpm remove @args }
-
 # package.json
 function pkg  { Invoke-Editor 'package.json' }
 function pkgj {
@@ -822,29 +789,22 @@ function pkgj {
     else { Get-Content -Raw package.json | ConvertFrom-Json | ConvertTo-Json -Depth 100 }
 }
 
-# Smart package-manager runner — config/zsh/aliases.zsh:1535
-#
-# bun is checked first: it writes bun.lockb (<1.2) or bun.lock (1.2+), but bun projects
-# frequently still carry a package-lock.json from before the switch, which would
-# otherwise fall through to npm.
 function run {
-    if ($args.Count -lt 1) {
-        Write-Host 'Usage: run <script>'
-        Write-Host 'Example: run dev'
+    if (-not $args.Count) {
+        Write-Error 'Usage: run <script>|install|outdated|upgrade [args]'
         return
     }
-
-    if ((Test-Path 'bun.lockb') -or (Test-Path 'bun.lock')) {
-        Write-Host '📦 Using Bun'; bun run @args
-    } elseif (Test-Path 'yarn.lock') {
-        Write-Host '📦 Using Yarn'; yarn @args
-    } elseif (Test-Path 'pnpm-lock.yaml') {
-        Write-Host '📦 Using pnpm'; pnpm @args
-    } elseif ((Test-Path 'package-lock.json') -or (Test-Path 'package.json')) {
-        Write-Host '📦 Using npm'; npm run @args
-    } else {
-        Write-Host '❌ No package.json found'
+    foreach ($rule in $global:DotfilesRunners) {
+        if ($true -notin (Test-Path -LiteralPath $rule.Files -PathType Leaf)) { continue }
+        Write-Host "📦 Using $($rule.Name)"
+        if ($args[0] -ceq 'upgrade') { $args[0] = $rule.Upgrade }
+        elseif ($rule.Scripts -and $args[0] -cnotin 'install', 'outdated') {
+            $args = @($rule.Scripts) + $args
+        }
+        & $rule.Name @args
+        return
     }
+    Write-Error 'No package.json found'
 }
 
 #---------------------------------------------------------------------------------------

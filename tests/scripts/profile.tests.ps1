@@ -25,12 +25,18 @@ try {
     if ($script:editorLoads -ne 1) { throw 'A missing tools fragment disabled the editor' }
     if ($global:DotfilesStartupMs) { throw 'Startup timing should be opt-in' }
     $switches = (Get-Command maintain).Parameters.Keys -join ','
-    if ((TabExpansion2 'update-all -Sk' 14).CompletionMatches.CompletionText -ne '-SkipCleanup' -or
+    $completion = (TabExpansion2 'update-all -Sk' 14).CompletionMatches.CompletionText
+    if ('-SkipCleanup' -notin $completion -or '-Skip' -notin $completion -or
         ${function:Show-MaintainUsage}) { throw 'Maintenance loaded before use or lost switch completion' }
     $helpText = update-all -Help 6>&1 | Out-String
     if ($helpText -notmatch 'Usage: maintain' -or $function:maintain.File -ne "$root\maintain.ps1" -or
         $switches -ne ((Get-Command maintain).Parameters.Keys -join ',')) {
         throw 'First maintenance call lost its arguments or changed the interface'
+    }
+    if ((update-all -Plan -Only health,3,packages) -ne 'Phases: packages,health' -or
+        (maintain -Plan -Skip 1,deploy -SkipCleanup) -ne 'Phases: runtimes,packages,health' -or
+        (maintain -Plan -Only cleanup -SkipCleanup) -ne 'Phases: none') {
+        throw 'Maintenance phase selection drifted'
     }
     . "$root\hooks.ps1"
     $script:DotfilesLocationHandlers = @({ $script:visits++ })
@@ -326,7 +332,7 @@ $steps.Add('finished')
     # generated code should run during maintenance, even with no PSReadLine.
     $warm = [IO.Directory]::CreateDirectory("$root\warm deployment").FullName
     $script:ProfileDir = [IO.Directory]::CreateDirectory("$warm\powershell").FullName
-    foreach ($file in 'profile.ps1', 'tools.ps1') { Copy-Item "$sourceDir\$file" $script:ProfileDir }
+    foreach ($file in 'profile.ps1', 'tools.ps1', 'tool-defaults.ps1') { Copy-Item "$sourceDir\$file" $script:ProfileDir }
     [IO.File]::WriteAllText("$script:ProfileDir\local.ps1", "throw 'loaded local profile'")
     $savedPath = $env:PATH
     $savedAtuin = $env:ATUIN_CONFIG_DIR
@@ -353,8 +359,8 @@ $steps.Add('finished')
         }
         $null = Update-MaintainStartupCache
         $null = Update-MaintainStartupCache
-        if ([IO.File]::ReadAllText("$warm\search").Trim() -ne 'false,fuzzy,12,return-selection') {
-            throw 'Expected local Atuin search and Right Arrow to return the selection for editing'
+        if ([IO.File]::ReadAllText("$warm\search").Trim() -ne 'false,fuzzy,,') {
+            throw 'Expected local Atuin search with picker height and Right Arrow left to config.toml'
         }
         $calls = [IO.File]::ReadAllLines("$warm\calls") -join ','
         if ($calls -ne 'zoxide init powershell --cmd cd,atuin init powershell,gh completion -s powershell,mise completion powershell') {
@@ -380,13 +386,50 @@ $steps.Add('finished')
     # A second sync used to leave the active file stale under config\atuin.
     $script:DotfilesRoot = [IO.Directory]::CreateDirectory("$root\deploy").FullName
     $script:ProfileDir = [IO.Directory]::CreateDirectory("$root\deploy\powershell").FullName
+    $null = [IO.Directory]::CreateDirectory("$root\source\config\shared")
+    [IO.File]::WriteAllText("$root\source\config\shared\deploy.txt", "config/atuin")
     $null = [IO.Directory]::CreateDirectory("$root\source\config\atuin")
     $null = [IO.Directory]::CreateDirectory("$root\source\powershell")
     [IO.File]::WriteAllText("$root\deploy\.source", "$root\source")
     [IO.File]::WriteAllText("$root\source\powershell\local.ps1", 'other')
     [IO.File]::WriteAllText("$root\deploy\powershell\local.ps1", 'mine')
     [IO.File]::WriteAllText("$root\source\powershell\tools.ps1", 'sample')
+    $script:DotfilesInteractiveConsole = $true
+    $ExecutionContext.InvokeCommand.CommandNotFoundAction = {
+        param($name, $event)
+        if ($name -eq 'missing-fixture') {
+            $event.CommandScriptBlock = { 'fallback' }
+            $event.StopSearch = $true
+        }
+    }
     . (Join-Path $sourceDir 'aliases.ps1')
+    . (Join-Path $sourceDir 'aliases.ps1')
+    if ((missing-fixture) -ne 'fallback') { throw 'Lost the previous command resolver on reload' }
+    & {
+        function git {
+            $script:cloneArgs = $args
+            $global:LASTEXITCODE = $script:cloneExit
+        }
+        $url = 'git@github.com:example-org/demo.repo.git'
+        $paste = [scriptblock]::Create($url)
+        $null = [IO.Directory]::CreateDirectory("$root\demo.repo")
+        Push-Location $root
+        try {
+            $script:cloneExit = 1
+            & $paste
+            if ($PWD.Path -ne $root) { throw 'Failed clone changed the directory' }
+            $script:cloneExit = 0
+            & $paste
+            if ($PWD.Path -ne "$root\demo.repo" -or ($script:cloneArgs -join ' ') -cne "clone $url") {
+                throw 'Bare GitHub URL did not clone and enter the repo'
+            }
+            $script:cloneArgs = $null
+            foreach ($line in "$url extra", 'git@example.com:example-org/demo.repo.git', 'git@github.com:owner/repo') {
+                try { & ([scriptblock]::Create($line)) } catch {}
+                if ($script:cloneArgs) { throw "Unexpected clone for $line" }
+            }
+        } finally { Pop-Location }
+    }
     foreach ($version in 'one', 'two') {
         [IO.File]::WriteAllText("$root\source\config\atuin\config.toml", $version)
         dotsync 6>$null

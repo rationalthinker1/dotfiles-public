@@ -46,9 +46,9 @@
             "style": "folder"
           },
           "template": " \uea83 {{ path .Path .Location }} ",
-          "foreground": "p:white",
+          "foreground": "p:black",
           "powerline_symbol": "\ue0b0",
-          "background": "p:orange",
+          "background": "p:blue",
           "type": "path",
           "style": "powerline"
         },
@@ -90,10 +90,13 @@
           "leading_diamond": "<transparent,background>\ue0b0</>",
           "trailing_diamond": "\ue0b4",
           "template": " {{ if gt .Code 0 }}\uf00d{{ else }}\uf00c{{ end }} ",
-          "foreground": "p:white",
-          "background": "p:blue",
+          "foreground": "p:black",
+          "background": "p:green",
           "type": "status",
           "style": "diamond",
+          "foreground_templates": [
+            "{{ if gt .Code 0 }}p:white{{ end }}"
+          ],
           "background_templates": [
             "{{ if gt .Code 0 }}p:red{{ end }}"
           ]

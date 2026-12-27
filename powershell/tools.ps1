@@ -11,26 +11,33 @@
 # Environment for the shared CLI tools (these configs are already tracked in the repo)
 #---------------------------------------------------------------------------------------
 
-if (Test-Command 'bat') {
-    # Matches the BAT_THEME already exported in .zshrc
-    if (-not $env:BAT_THEME) { $env:BAT_THEME = 'OneHalfDark' }
-    if (-not $env:PAGER)     { $env:PAGER = 'bat --plain' }
+# WinGet can leave an updated portable app in a versioned subdirectory with
+# no link on PATH. Append only known, unambiguous installs for this session.
+function Add-WinGetPackagePaths([hashtable] $Packages) {
+    $root = "$env:LOCALAPPDATA\Microsoft\WinGet\Packages"
+    if (-not $IsWindows -or -not [IO.Directory]::Exists($root)) { return }
+    $extra = foreach ($dir in [IO.DirectoryInfo]::new($root).GetDirectories('*_Microsoft.Winget.Source_*')) {
+        $name = $Packages[$dir.Name.Split('_')[0]]
+        if (-not $name -or (Test-Command $name)) { continue }
+        $versions = $dir.GetDirectories("$name-*")
+        if ($versions.Count -eq 1 -and [IO.File]::Exists("$($versions[0].FullName)\$name.exe")) {
+            $versions[0].FullName
+        }
+    }
+    if ($extra) { $env:PATH += ';' + ($extra -join ';') }
 }
 
-if (Test-Command 'fzf') {
-    # Mirrors the FZF_* exports in .zshrc so both shells search identically.
-    if (-not $env:FZF_DEFAULT_OPTS) {
-        $env:FZF_DEFAULT_OPTS = '--height 40% --layout=reverse --border --info=inline'
-    }
-    if (Test-Command 'rg') {
-        $env:FZF_DEFAULT_COMMAND = "rg --files --smart-case --hidden --follow --glob '!{.git,node_modules,vendor,build,*.lock}'"
-        $env:FZF_CTRL_T_COMMAND  = $env:FZF_DEFAULT_COMMAND
-    }
-    if (Test-Command 'fd')  { $env:FZF_ALT_C_COMMAND = 'fd --type d' }
-    if (Test-Command 'bat') {
-        $env:FZF_CTRL_T_OPTS = "--preview 'bat --style=numbers --color=always --line-range :500 {}'"
+# Refresh our own defaults on reload without clobbering user overrides.
+function Set-DotfilesDefault([string] $Name, [string] $Value) {
+    $current = [Environment]::GetEnvironmentVariable($Name)
+    if (-not $current -or $current -ceq $global:DotfilesToolEnv[$Name]) {
+        [Environment]::SetEnvironmentVariable($Name, $Value)
+        $global:DotfilesToolEnv[$Name] = $Value
     }
 }
+$defaults = "$PSScriptRoot/tool-defaults.ps1"
+if ([IO.File]::Exists($defaults)) { . $defaults }
+if ((Test-Command 'bat') -and -not $env:PAGER) { $env:PAGER = 'bat --plain' }
 
 # Point ripgrep at the config already tracked in this repo, if it is reachable.
 $rgConfig = Join-Path $script:DotfilesRoot 'config/ripgrep/.ripgreprc'
@@ -50,9 +57,6 @@ if ($IsWindows -and $env:ATUIN_CONFIG_DIR -eq $atuinConfig) {
     if ($env:ATUIN_DAEMON__ENABLED -eq 'false' -and -not $env:ATUIN_SEARCH_MODE) {
         $env:ATUIN_SEARCH_MODE = 'fuzzy'
     }
-    # Limit ConPTY redraws and make Right act like Tab anywhere in the query.
-    if (-not $env:ATUIN_INLINE_HEIGHT) { $env:ATUIN_INLINE_HEIGHT = '12' }
-    if (-not $env:ATUIN_KEYMAP__EMACS__RIGHT) { $env:ATUIN_KEYMAP__EMACS__RIGHT = 'return-selection' }
 }
 
 if ($script:TimeStartup) { Add-DotfilesStartupTiming 'ToolConfig' }
@@ -135,6 +139,9 @@ if (-not $WarmStartupCache) {
         if ($script:TimeStartup) { Add-DotfilesStartupTiming 'MiseActivate' }
     }
 }
+
+# Mise activation can restore the PATH it inherited before tool defaults loaded.
+if ($wingetPackages) { Add-WinGetPackagePaths $wingetPackages }
 
 # pnpm refuses every global command with ERR_PNPM_GLOBAL_BIN_DIR_NOT_IN_PATH until its
 # global bin dir is on PATH. .zshenv handles this for zsh; `pnpm setup` would do it by

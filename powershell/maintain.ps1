@@ -403,7 +403,7 @@ function script:Update-MaintainStartupCache {
 
 function script:Show-MaintainUsage {
     @'
-Usage: maintain [-Install|-NoInstall] [-SkipCleanup] [-Elevate|-NoElevate] [-Help]   (alias: update-all)
+Usage: maintain [-Plan] [-Only LIST|-Skip LIST] [-Install|-NoInstall] [-SkipCleanup] [-Elevate|-NoElevate] [-Help]
 
 Full-spectrum Windows maintenance — update, sync, clean, and verify — in six phases:
   1. Package managers      winget upgrade --all, scoop update/cleanup, chocolatey
@@ -414,6 +414,10 @@ Full-spectrum Windows maintenance — update, sync, clean, and verify — in six
   6. Health & integrity    PATH shadows, dead PATH entries, pending reboot, disk report
 
 Options:
+  -Only LIST    Run selected phases by name or number, e.g. -Only packages,health
+  -Skip LIST    Exclude selected phases. Choose either -Only or -Skip.
+  -Plan         Print phases without prompting or changing anything.
+                Names: system, runtimes, packages, deploy, cleanup, health.
   -Install      Run powershell/install.ps1 first (skips its prompt). Needs WSL running,
                 since the repo lives there.
   -NoInstall    Suppress the install.ps1 prompt. Used by the explicit WSL --windows bridge.
@@ -455,6 +459,9 @@ function script:maintain {
     param(
         [switch] $Install,
         [switch] $NoInstall,
+        [ValidateNotNullOrEmpty()][string[]] $Only,
+        [ValidateNotNullOrEmpty()][string[]] $Skip,
+        [switch] $Plan,
         [switch] $SkipCleanup,
         [switch] $Elevate,
         [switch] $NoElevate,
@@ -466,6 +473,28 @@ function script:maintain {
         Write-Error 'maintain: -Install and -NoInstall cannot be used together.'
         return $false
     }
+
+    if ($Only -and $Skip) { throw 'maintain: -Only and -Skip are mutually exclusive' }
+    $labels = 'system','runtimes','packages','deploy','cleanup','health'
+    $requested = foreach ($item in (@($Only) + @($Skip))) {
+        if ($null -eq $item) { continue }
+        foreach ($token in $item.Split(',')) {
+            $name = $token.Trim().ToLowerInvariant()
+            if ($name -match '^[1-6]$') { [int]$name }
+            elseif ($name -in $labels) { 1 + [array]::IndexOf($labels, $name) }
+            else { throw "maintain: unknown phase '$token'" }
+        }
+    }
+    $phases = foreach ($n in 1..6) {
+        if ($SkipCleanup -and $n -eq 5) { continue }
+        if ($Only -and $n -notin $requested) { continue }
+        if ($Skip -and $n -in $requested) { continue }
+        $n
+    }
+    $selected = ($(foreach ($n in $phases) { $labels[$n - 1] }) -join ',')
+    if (-not $selected) { $selected = 'none' }
+    if ($Plan) { "Phases: $selected"; return }
+    if (-not $phases) { Write-Host 'Phases: none'; return $true }
 
     $script:MaintainFailures = @()
     $script:MaintainRan      = 0
@@ -482,7 +511,7 @@ function script:maintain {
 
     $interactive = [bool] ([Environment]::UserInteractive -and $Host.UI.RawUI)
 
-    if (-not $runInstall -and -not $NoInstall -and $installScript -and (Test-Path -LiteralPath $installScript) -and $interactive) {
+    if (-not $Only -and -not $Skip -and -not $runInstall -and -not $NoInstall -and $installScript -and (Test-Path -LiteralPath $installScript) -and $interactive) {
         $reply = Read-Host '▸ Run the dotfiles install.ps1 bootstrap as part of this run? [y/N]'
         if ($reply -match '^[yY]') { $runInstall = $true }
     }
@@ -500,7 +529,7 @@ function script:maintain {
     if ($alreadyElevated) {
         # Nothing to ask: this session already holds the token.
         $useElevation = $true
-    } elseif ($NoElevate) {
+    } elseif ($NoElevate -or 1 -notin $phases) {
         $useElevation = $false
     } elseif ($Elevate) {
         $useElevation = $true
@@ -542,8 +571,10 @@ function script:maintain {
         Write-Host '          🚀 Starting System Maintenance          ' -ForegroundColor Cyan
         Write-Host '==================================================' -ForegroundColor Cyan
 
-        # Said once, up front, rather than as N confusing per-step prompts or failures.
-        if ($alreadyElevated) {
+        Write-Host "Phases: $selected"
+        if (1 -notin $phases) {
+            Write-MaintainSkip 'package managers excluded'
+        } elseif ($alreadyElevated) {
             Write-MaintainSkip 'session is already elevated — no UAC prompt needed'
         } elseif ($useElevation) {
             Write-MaintainSkip 'winget/chocolatey will run in one elevated process — expect a single UAC prompt'
@@ -575,213 +606,215 @@ function script:maintain {
         #-------------------------------------------------------------------------------
         # 1. PACKAGE MANAGERS
         #-------------------------------------------------------------------------------
-        Write-MaintainPhase '[1/6] Package managers'
+        if (1 -in $phases) {
+            Write-MaintainPhase '[1/6] Package managers'
 
-        # winget and chocolatey are collected FIRST and run together, because the whole
-        # point of the batch is that N privileged commands cost one UAC dialog rather
-        # than one each.
-        #
-        # --include-unknown covers packages whose installed version winget cannot read,
-        # which is most things installed outside winget — without it they are silently
-        # never upgraded.
-        $privileged = @()
-        if (Test-Command 'winget') {
-            $privileged += @{
-                Name    = 'winget (upgrade --all)'
-                Command = 'winget upgrade --all --include-unknown --silent --accept-source-agreements --accept-package-agreements --disable-interactivity'
-                OkExit  = $script:MaintainWingetOk
-            }
-        } else { Write-MaintainStepSkipped 'winget not installed' }
-
-        if (Test-Command 'choco') {
-            if ($useElevation) {
+            # winget and chocolatey are collected FIRST and run together, because the whole
+            # point of the batch is that N privileged commands cost one UAC dialog rather
+            # than one each.
+            $privileged = @()
+            if (Test-Command 'winget') {
                 $privileged += @{
-                    Name    = 'chocolatey'
-                    Command = 'choco upgrade all -y --no-progress'
-                    OkExit  = @(0)
+                    Name    = 'winget (upgrade --all)'
+                    Command = 'winget upgrade --all --silent --accept-source-agreements --accept-package-agreements --disable-interactivity'
+                    OkExit  = $script:MaintainWingetOk
                 }
+            } else { Write-MaintainStepSkipped 'winget not installed' }
+
+            if (Test-Command 'choco') {
+                if ($useElevation) {
+                    $privileged += @{
+                        Name    = 'chocolatey'
+                        Command = 'choco upgrade all -y --no-progress'
+                        OkExit  = @(0)
+                    }
+                } else {
+                    # Unlike winget, chocolatey cannot do anything useful unelevated — it
+                    # would fail on every package rather than prompt.
+                    Write-MaintainStepSkipped 'chocolatey needs elevation (re-run with -Elevate)'
+                }
+            } else { Write-MaintainStepSkipped 'chocolatey not installed' }
+
+            # NOT part of the elevated batch, ever. Scoop is a per-user install by design: run
+            # elevated it writes files owned by the admin token into ~\scoop, and subsequent
+            # user-mode updates then fail on them. Scoop itself warns about this.
+            #
+            # Deferred into a scriptblock so it can run CONCURRENTLY with the elevated winget
+            # window rather than after it — see Invoke-MaintainElevatedBatch -WhileWaiting.
+            # `scoop update` refreshes scoop itself and every bucket; `update *` then upgrades
+            # the installed apps. Both are needed — the second alone works off stale manifests.
+            $scoopWork = $null
+            if (Test-Command 'scoop') {
+                $scoopWork = {
+                    Invoke-MaintainStep 'scoop (self + buckets)' { scoop update }
+                    Invoke-MaintainStep 'scoop (apps)'           { scoop update '*' }
+                    Invoke-MaintainStep 'scoop (cleanup)'        { scoop cleanup '*' }
+                }
+            }
+
+            if ($privileged.Count -eq 0) {
+                if ($scoopWork) { & $scoopWork } else { Write-MaintainStepSkipped 'scoop not installed' }
+            } elseif ($useElevation -and -not $alreadyElevated) {
+                # The only path with a background process to overlap. Scoop's minutes disappear
+                # inside winget's instead of following them.
+                Invoke-MaintainElevatedBatch -Steps $privileged -WhileWaiting $scoopWork
+                if (-not $scoopWork) { Write-MaintainStepSkipped 'scoop not installed' }
             } else {
-                # Unlike winget, chocolatey cannot do anything useful unelevated — it
-                # would fail on every package rather than prompt.
-                Write-MaintainStepSkipped 'chocolatey needs elevation (re-run with -Elevate)'
+                # Already elevated (no child process), or elevation refused — everything runs
+                # inline here, so there is nothing to overlap with.
+                foreach ($step in $privileged) {
+                    Invoke-MaintainStep $step.Name ([scriptblock]::Create($step.Command)) -OkExit $step.OkExit
+                }
+                if ($scoopWork) { & $scoopWork } else { Write-MaintainStepSkipped 'scoop not installed' }
             }
-        } else { Write-MaintainStepSkipped 'chocolatey not installed' }
-
-        # NOT part of the elevated batch, ever. Scoop is a per-user install by design: run
-        # elevated it writes files owned by the admin token into ~\scoop, and subsequent
-        # user-mode updates then fail on them. Scoop itself warns about this.
-        #
-        # Deferred into a scriptblock so it can run CONCURRENTLY with the elevated winget
-        # window rather than after it — see Invoke-MaintainElevatedBatch -WhileWaiting.
-        # `scoop update` refreshes scoop itself and every bucket; `update *` then upgrades
-        # the installed apps. Both are needed — the second alone works off stale manifests.
-        $scoopWork = $null
-        if (Test-Command 'scoop') {
-            $scoopWork = {
-                Invoke-MaintainStep 'scoop (self + buckets)' { scoop update }
-                Invoke-MaintainStep 'scoop (apps)'           { scoop update '*' }
-                Invoke-MaintainStep 'scoop (cleanup)'        { scoop cleanup '*' }
-            }
-        }
-
-        if ($privileged.Count -eq 0) {
-            if ($scoopWork) { & $scoopWork } else { Write-MaintainStepSkipped 'scoop not installed' }
-        } elseif ($useElevation -and -not $alreadyElevated) {
-            # The only path with a background process to overlap. Scoop's minutes disappear
-            # inside winget's instead of following them.
-            Invoke-MaintainElevatedBatch -Steps $privileged -WhileWaiting $scoopWork
-            if (-not $scoopWork) { Write-MaintainStepSkipped 'scoop not installed' }
-        } else {
-            # Already elevated (no child process), or elevation refused — everything runs
-            # inline here, so there is nothing to overlap with.
-            foreach ($step in $privileged) {
-                Invoke-MaintainStep $step.Name ([scriptblock]::Create($step.Command)) -OkExit $step.OkExit
-            }
-            if ($scoopWork) { & $scoopWork } else { Write-MaintainStepSkipped 'scoop not installed' }
         }
 
         #-------------------------------------------------------------------------------
         # 2. RUNTIMES, VERSION MANAGERS & MODULES
         #-------------------------------------------------------------------------------
-        Write-MaintainPhase '[2/6] Runtimes, version managers & modules'
+        if (2 -in $phases) {
+            Write-MaintainPhase '[2/6] Runtimes, version managers & modules'
 
-        # PSResourceGet where available, PowerShellGet otherwise — the same fork
-        # install.ps1 §1 makes.
-        $useResourceGet = [bool] (Get-Command Update-PSResource -ErrorAction SilentlyContinue)
-        foreach ($module in $script:MaintainModules) {
-            # Ask the PACKAGE MANAGER what it installed, not the module loader what it can
-            # see. Get-Module -ListAvailable also returns copies that nothing here can
-            # update — the one bundled with pwsh under $PSHOME, and the Windows PowerShell
-            # 5.1 system copy under Program Files\WindowsPowerShell\Modules. Updating either
-            # fails with "No installed packages were found with name 'X' in scope
-            # 'CurrentUser'", which is a false failure and the DEFAULT outcome for
-            # PSReadLine on a stock machine (bundled 2.4.5 + a 5.1-era 2.0.0, neither of
-            # them user-installed).
-            $userInstalled = if ($useResourceGet) {
-                Get-PSResource -Name $module -Scope CurrentUser -ErrorAction SilentlyContinue
-            } else {
-                Get-InstalledModule -Name $module -ErrorAction SilentlyContinue
-            }
-
-            if (-not $userInstalled) {
-                if (Get-Module -ListAvailable -Name $module) {
-                    Write-MaintainStepSkipped "${module} is a bundled copy (updated with pwsh itself)"
+            # PSResourceGet where available, PowerShellGet otherwise — the same fork
+            # install.ps1 §1 makes.
+            $useResourceGet = [bool] (Get-Command Update-PSResource -ErrorAction SilentlyContinue)
+            foreach ($module in $script:MaintainModules) {
+                # Ask the PACKAGE MANAGER what it installed, not the module loader what it can
+                # see. Get-Module -ListAvailable also returns copies that nothing here can
+                # update — the one bundled with pwsh under $PSHOME, and the Windows PowerShell
+                # 5.1 system copy under Program Files\WindowsPowerShell\Modules. Updating either
+                # fails with "No installed packages were found with name 'X' in scope
+                # 'CurrentUser'", which is a false failure and the DEFAULT outcome for
+                # PSReadLine on a stock machine (bundled 2.4.5 + a 5.1-era 2.0.0, neither of
+                # them user-installed).
+                $userInstalled = if ($useResourceGet) {
+                    Get-PSResource -Name $module -Scope CurrentUser -ErrorAction SilentlyContinue
                 } else {
-                    Write-MaintainStepSkipped "${module} not installed"
+                    Get-InstalledModule -Name $module -ErrorAction SilentlyContinue
                 }
-                continue
+
+                if (-not $userInstalled) {
+                    if (Get-Module -ListAvailable -Name $module) {
+                        Write-MaintainStepSkipped "${module} is a bundled copy (updated with pwsh itself)"
+                    } else {
+                        Write-MaintainStepSkipped "${module} not installed"
+                    }
+                    continue
+                }
+
+                Invoke-MaintainStep "module: ${module}" {
+                    # PSReadLine is loaded into this very session, so an update installs
+                    # side-by-side and takes effect on the next pwsh — not an error.
+                    if ($useResourceGet) {
+                        Update-PSResource -Name $module -Scope CurrentUser -TrustRepository -ErrorAction Stop
+                    } else {
+                        Update-Module -Name $module -Scope CurrentUser -Force -ErrorAction Stop
+                    }
+                }
             }
 
-            Invoke-MaintainStep "module: ${module}" {
-                # PSReadLine is loaded into this very session, so an update installs
-                # side-by-side and takes effect on the next pwsh — not an error.
-                if ($useResourceGet) {
-                    Update-PSResource -Name $module -Scope CurrentUser -TrustRepository -ErrorAction Stop
-                } else {
-                    Update-Module -Name $module -Scope CurrentUser -Force -ErrorAction Stop
-                }
-            }
+            if (Test-Command 'mise') {
+                # No `mise self-update` here: mise is installed by winget/scoop in this setup
+                # and refuses to self-update when a package manager owns the binary. Phase 1
+                # already updated it.
+                # install BEFORE upgrade: `mise upgrade` only moves tools that are already
+                # installed, so a pin this machine lacks (a new tool, or a version changed on
+                # another machine) stayed missing for good and phase 5's `mise prune` then
+                # removed whatever version it did have. A no-op when nothing is missing.
+                Invoke-MaintainStep 'mise (install missing)' { mise install --yes }
+                Invoke-MaintainStep 'mise (upgrade tools)' { mise upgrade --yes }
+            } else { Write-MaintainStepSkipped 'mise not installed' }
+
+            if (Test-Command 'rustup') {
+                Invoke-MaintainStep 'rustup' { rustup update }
+            } else { Write-MaintainStepSkipped 'rustup not installed' }
+
+            if (Test-Command 'gh') {
+                Invoke-MaintainStep 'gh extensions' { gh extension upgrade --all }
+            } else { Write-MaintainStepSkipped 'gh not installed' }
+
+            if (Test-Command 'claude') {
+                Invoke-MaintainStep 'Claude Code' { claude update }
+            } else { Write-MaintainStepSkipped 'Claude Code not installed' }
         }
-
-        if (Test-Command 'mise') {
-            # No `mise self-update` here: mise is installed by winget/scoop in this setup
-            # and refuses to self-update when a package manager owns the binary. Phase 1
-            # already updated it.
-            # install BEFORE upgrade: `mise upgrade` only moves tools that are already
-            # installed, so a pin this machine lacks (a new tool, or a version changed on
-            # another machine) stayed missing for good and phase 5's `mise prune` then
-            # removed whatever version it did have. A no-op when nothing is missing.
-            Invoke-MaintainStep 'mise (install missing)' { mise install --yes }
-            Invoke-MaintainStep 'mise (upgrade tools)' { mise upgrade --yes }
-        } else { Write-MaintainStepSkipped 'mise not installed' }
-
-        if (Test-Command 'rustup') {
-            Invoke-MaintainStep 'rustup' { rustup update }
-        } else { Write-MaintainStepSkipped 'rustup not installed' }
-
-        if (Test-Command 'gh') {
-            Invoke-MaintainStep 'gh extensions' { gh extension upgrade --all }
-        } else { Write-MaintainStepSkipped 'gh not installed' }
-
-        if (Test-Command 'claude') {
-            Invoke-MaintainStep 'Claude Code' { claude update }
-        } else { Write-MaintainStepSkipped 'Claude Code not installed' }
 
         #-------------------------------------------------------------------------------
         # 3. GLOBAL PACKAGES & LANGUAGE TOOLCHAINS
         #-------------------------------------------------------------------------------
-        Write-MaintainPhase '[3/6] Global packages'
+        if (3 -in $phases) {
+            Write-MaintainPhase '[3/6] Global packages'
 
-        if (Test-Command 'npm')   { Invoke-MaintainStep 'npm (global)'  { npm update -g } }
-                             else { Write-MaintainStepSkipped 'npm not installed' }
-        if (Test-Command 'pnpm')  { Invoke-MaintainStep 'pnpm (global)' { pnpm update -g --latest } }
-                             else { Write-MaintainStepSkipped 'pnpm not installed' }
+            if (Test-Command 'npm')   { Invoke-MaintainStep 'npm (global)'  { npm update -g } }
+                                 else { Write-MaintainStepSkipped 'npm not installed' }
+            if (Test-Command 'pnpm')  { Invoke-MaintainStep 'pnpm (global)' { pnpm update -g --latest } }
+                                 else { Write-MaintainStepSkipped 'pnpm not installed' }
 
-        if (Test-Command 'uv') {
-            # `uv self update` only supports the installer-owned copy in the user's
-            # .local\bin.  winget/scoop/mise-owned copies reject it; their owning package
-            # manager already updates them in phases 1-2, so do not turn that expected
-            # refusal into a failed weekly maintenance run.
-            $uvCommand = Get-Command uv -ErrorAction Stop
-            $uvPath = if ($uvCommand.Path) { $uvCommand.Path } else { $uvCommand.Source }
-            $standaloneUvDir = Join-Path $HOME '.local\bin'
-            $standaloneUvPrefix = "${standaloneUvDir}$([IO.Path]::DirectorySeparatorChar)"
-            if ($uvPath -and $uvPath.StartsWith($standaloneUvPrefix, [StringComparison]::OrdinalIgnoreCase)) {
-                Invoke-MaintainStep 'uv (self)' { uv self update }
+            if (Test-Command 'uv') {
+                # `uv self update` only supports the installer-owned copy in the user's
+                # .local\bin.  winget/scoop/mise-owned copies reject it; their owning package
+                # manager already updates them in phases 1-2, so do not turn that expected
+                # refusal into a failed weekly maintenance run.
+                $uvCommand = Get-Command uv -ErrorAction Stop
+                $uvPath = if ($uvCommand.Path) { $uvCommand.Path } else { $uvCommand.Source }
+                $standaloneUvDir = Join-Path $HOME '.local\bin'
+                $standaloneUvPrefix = "${standaloneUvDir}$([IO.Path]::DirectorySeparatorChar)"
+                if ($uvPath -and $uvPath.StartsWith($standaloneUvPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+                    Invoke-MaintainStep 'uv (self)' { uv self update }
+                } else {
+                    Write-MaintainStepSkipped 'uv self-update (managed by its package/version manager)'
+                }
+                Invoke-MaintainStep 'uv (tools)' { uv tool upgrade --all }
+            } else { Write-MaintainStepSkipped 'uv not installed' }
+
+            if (Test-Command 'pipx') {
+                Invoke-MaintainStep 'pipx' { pipx upgrade-all }
+            } else { Write-MaintainStepSkipped 'pipx not installed' }
+
+            # cargo-update is a separate crate; without it there is no way to upgrade
+            # `cargo install`ed binaries at all, so its absence is a skip rather than a gap.
+            if ((Test-Command 'cargo') -and (Test-Command 'cargo-install-update')) {
+                Invoke-MaintainStep 'cargo (installed binaries)' { cargo install-update -a }
+            } else { Write-MaintainStepSkipped 'cargo-update not installed (cargo install cargo-update)' }
+
+            # Guard on the session file, as maintain.zsh does: without a login `atuin sync` exits
+            # 1, booking a failure on every run of a machine that doesn't use the sync service.
+            if (-not (Test-Command 'atuin')) {
+                Write-MaintainStepSkipped 'atuin not installed'
+            } elseif (-not (Test-Path (Join-Path $HOME '.local\share\atuin\session'))) {
+                Write-MaintainStepSkipped 'atuin sync (not logged in; run atuin login to enable)'
             } else {
-                Write-MaintainStepSkipped 'uv self-update (managed by its package/version manager)'
+                Invoke-MaintainStep 'atuin sync' { atuin sync }
             }
-            Invoke-MaintainStep 'uv (tools)' { uv tool upgrade --all }
-        } else { Write-MaintainStepSkipped 'uv not installed' }
-
-        if (Test-Command 'pipx') {
-            Invoke-MaintainStep 'pipx' { pipx upgrade-all }
-        } else { Write-MaintainStepSkipped 'pipx not installed' }
-
-        # cargo-update is a separate crate; without it there is no way to upgrade
-        # `cargo install`ed binaries at all, so its absence is a skip rather than a gap.
-        if ((Test-Command 'cargo') -and (Test-Command 'cargo-install-update')) {
-            Invoke-MaintainStep 'cargo (installed binaries)' { cargo install-update -a }
-        } else { Write-MaintainStepSkipped 'cargo-update not installed (cargo install cargo-update)' }
-
-        # Guard on the session file, as maintain.zsh does: without a login `atuin sync` exits
-        # 1, booking a failure on every run of a machine that doesn't use the sync service.
-        if (-not (Test-Command 'atuin')) {
-            Write-MaintainStepSkipped 'atuin not installed'
-        } elseif (-not (Test-Path (Join-Path $HOME '.local\share\atuin\session'))) {
-            Write-MaintainStepSkipped 'atuin sync (not logged in; run atuin login to enable)'
-        } else {
-            Invoke-MaintainStep 'atuin sync' { atuin sync }
         }
 
         #-------------------------------------------------------------------------------
         # 4. DOTFILES DEPLOYMENT
         #-------------------------------------------------------------------------------
-        Write-MaintainPhase '[4/6] Dotfiles deployment'
+        if (4 -in $phases) {
+            Write-MaintainPhase '[4/6] Dotfiles deployment'
 
-        $syncStep = "profile sync from ${repoSource}"
-        if (-not $repoSource) {
-            Write-MaintainStepSkipped 'no .source marker — run install.ps1 first'
-        } elseif (-not (Test-Path -LiteralPath $repoSource)) {
-            # Expected and routine, not a failure: the repo lives in WSL and this is a
-            # native Windows shell.
-            Write-MaintainStepSkipped "repo '${repoSource}' unreachable (is WSL running?)"
-        } else {
-            Invoke-MaintainStep $syncStep { dotsync }
-        }
+            $syncStep = "profile sync from ${repoSource}"
+            if (-not $repoSource) {
+                Write-MaintainStepSkipped 'no .source marker — run install.ps1 first'
+            } elseif (-not (Test-Path -LiteralPath $repoSource)) {
+                # Expected and routine, not a failure: the repo lives in WSL and this is a
+                # native Windows shell.
+                Write-MaintainStepSkipped "repo '${repoSource}' unreachable (is WSL running?)"
+            } else {
+                Invoke-MaintainStep $syncStep { dotsync }
+            }
 
-        # Tool upgrades can invalidate caches even if the repo was offline.
-        if ($IsWindows -and $syncStep -notin $script:MaintainFailures -and
-            [IO.File]::Exists("$script:ProfileDir\tools.ps1")) {
-            Invoke-MaintainStep 'PowerShell cache warmup' { Update-MaintainStartupCache }
+            # Tool upgrades can invalidate caches even if the repo was offline.
+            if ($IsWindows -and $syncStep -notin $script:MaintainFailures -and
+                [IO.File]::Exists("$script:ProfileDir\tools.ps1")) {
+                Invoke-MaintainStep 'PowerShell cache warmup' { Update-MaintainStartupCache }
+            }
         }
 
         #-------------------------------------------------------------------------------
         # 5. CLEANUP & CACHES
         #-------------------------------------------------------------------------------
-        if ($SkipCleanup) {
-            Write-MaintainPhase '[5/6] Cleanup & caches — skipped (-SkipCleanup)'
-        } else {
+        if (5 -in $phases) {
             Write-MaintainPhase '[5/6] Cleanup & caches'
 
             # Superseded versions and tools dropped from config.toml. Nothing removed them
@@ -813,40 +846,42 @@ function script:maintain {
         #-------------------------------------------------------------------------------
         # 6. HEALTH, INTEGRITY & SECURITY
         #-------------------------------------------------------------------------------
-        Write-MaintainPhase '[6/6] Health & integrity'
+        if (6 -in $phases) {
+            Write-MaintainPhase '[6/6] Health & integrity'
 
-        if (Test-Command 'mise') {
-            Write-MaintainStep 'mise doctor'
-            mise doctor 2>&1 | Write-Host
-        }
-
-        Write-MaintainStep 'PATH shadows'
-        $duplicates = @(Get-MaintainPathDuplicate)
-        if ($duplicates.Count -eq 0) {
-            Write-MaintainOk 'no command resolves from more than one PATH directory'
-        } else {
-            Write-MaintainWarn "$($duplicates.Count) command(s) exist in more than one PATH directory:"
-            foreach ($duplicate in ($duplicates | Sort-Object Command)) {
-                Write-Host "      $($duplicate.Command)" -ForegroundColor Yellow
-                foreach ($p in $duplicate.Paths) { Write-Host "        • ${p}" -ForegroundColor DarkGray }
+            if (Test-Command 'mise') {
+                Write-MaintainStep 'mise doctor'
+                mise doctor 2>&1 | Write-Host
             }
-            Write-Host '      The FIRST path wins. Uninstall the loser, or allowlist it in maintain.ps1.' -ForegroundColor DarkGray
-        }
 
-        Write-MaintainStep 'dead PATH entries'
-        $dead = @(Get-MaintainDeadPath)
-        if ($dead.Count -eq 0) {
-            Write-MaintainOk 'every PATH entry exists'
-        } else {
-            Write-MaintainWarn "$($dead.Count) PATH entries point at missing directories:"
-            foreach ($d in $dead) { Write-Host "      • ${d}" -ForegroundColor DarkGray }
-        }
+            Write-MaintainStep 'PATH shadows'
+            $duplicates = @(Get-MaintainPathDuplicate)
+            if ($duplicates.Count -eq 0) {
+                Write-MaintainOk 'no command resolves from more than one PATH directory'
+            } else {
+                Write-MaintainWarn "$($duplicates.Count) command(s) exist in more than one PATH directory:"
+                foreach ($duplicate in ($duplicates | Sort-Object Command)) {
+                    Write-Host "      $($duplicate.Command)" -ForegroundColor Yellow
+                    foreach ($p in $duplicate.Paths) { Write-Host "        • ${p}" -ForegroundColor DarkGray }
+                }
+                Write-Host '      The FIRST path wins. Uninstall the loser, or allowlist it in maintain.ps1.' -ForegroundColor DarkGray
+            }
 
-        Write-MaintainStep 'pending reboot'
-        if (Test-MaintainPendingReboot) {
-            Write-MaintainWarn 'a reboot is pending — updates are not fully applied until then'
-        } else {
-            Write-MaintainOk 'no reboot pending'
+            Write-MaintainStep 'dead PATH entries'
+            $dead = @(Get-MaintainDeadPath)
+            if ($dead.Count -eq 0) {
+                Write-MaintainOk 'every PATH entry exists'
+            } else {
+                Write-MaintainWarn "$($dead.Count) PATH entries point at missing directories:"
+                foreach ($d in $dead) { Write-Host "      • ${d}" -ForegroundColor DarkGray }
+            }
+
+            Write-MaintainStep 'pending reboot'
+            if (Test-MaintainPendingReboot) {
+                Write-MaintainWarn 'a reboot is pending — updates are not fully applied until then'
+            } else {
+                Write-MaintainOk 'no reboot pending'
+            }
         }
     } finally {
         #-------------------------------------------------------------------------------
@@ -863,6 +898,7 @@ function script:maintain {
         Write-Host ("  elapsed: {0:mm\:ss}   steps: {1} run, {2} skipped, {3} failed" -f `
             $elapsed, $script:MaintainRan, $script:MaintainSkipped, $script:MaintainFailures.Count)
 
+        Write-Host "  Phases: $selected"
         if ($null -ne $freeStart -and $null -ne $freeEnd) {
             $reclaimed = $freeEnd - $freeStart
             $label = if ($reclaimed -ge 0) { 'reclaimed' } else { 'consumed' }

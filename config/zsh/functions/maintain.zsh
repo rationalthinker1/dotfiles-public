@@ -80,7 +80,7 @@
 # ones you deleted. See docs/ZINIT_UPDATE_MECHANICS.md for the measurements.
 
 function maintain::usage() {
-    print -r -- "Usage: maintain [-h|--help] [--install] [--zinit] [--windows] [--only N,…|--skip N,…]"
+    print -r -- "Usage: maintain [--plan] [--install|--no-install] [--zinit] [--windows] [--only LIST|--skip LIST]"
     print -r -- ""
     print -r -- "Full-spectrum system maintenance — update, clean, fix, and verify — in seven phases:"
     print -r -- "  1. System & OS package managers (brew/apt/pacman, flatpak, snap+cleanup, firmware/macOS updates)"
@@ -107,6 +107,9 @@ function maintain::usage() {
     print -r -- "  --only N,…  Run ONLY these phases (1-7). 'maintain --only 6,7' is a read-only health"
     print -r -- "              report; --only 3 redoes the package/cache pass without a 30-minute rerun."
     print -r -- "  --skip N,…  Run every phase EXCEPT these. Mutually exclusive with --only."
+    print -r -- "  --plan      Print phases before any prompts, logging or changes."
+    print -r -- "  --no-install skips bootstrap. --skip-cleanup skips phase 5."
+    print -r -- "  Names: system, runtimes, packages, containers, cleanup, health, services."
     print -r -- ""
     print -r -- "Every network step runs under a timeout (60s for probes, 20-30m for real"
     print -r -- "downloads) and a step killed on its deadline is reported as such, so a stalled"
@@ -255,11 +258,18 @@ function maintain::path_dupes() {
 function maintain::sync_pwsh() {
     emulate -L zsh
     local src=$1 deploy=$2 file rel dest tmp
-    local -a files=(
-        "$src"/powershell/*.(ps1|omp.json)(N.)
-        "$src"/config/ripgrep/.ripgreprc(N.) "$src"/config/mise/config.toml(N.)
-        "$src"/config/{atuin,zsh/references}/**/*(ND.)
-    )
+    if [[ -f "$src/scripts/generate-tool-defaults.py" ]]; then
+        command python3 -I "$src/scripts/generate-tool-defaults.py" || return 1
+    fi
+    local -a files=( "$src"/powershell/*.(ps1|omp.json)(N.) )
+    while IFS= read -r rel; do
+        rel=${rel%$'\r'}
+        if [[ -d "$src/$rel" ]]; then
+            files+=( "$src/$rel"/**/*(ND.) )
+        elif [[ -f "$src/$rel" ]]; then
+            files+=( "$src/$rel" )
+        fi
+    done < "$src/config/shared/deploy.txt" || return 1
     [[ -r "$src/powershell/profile.ps1" && -d "$deploy/powershell" ]] || return 1
     for file in "${files[@]}"; do
         rel=${file#"$src"/}
@@ -275,6 +285,28 @@ function maintain::sync_pwsh() {
         fi
     done
     return 0
+}
+
+function maintain::pwsh_deploy() {
+    emulate -L zsh
+    local appdata
+    # cmd.exe cannot start in a UNC working directory.
+    appdata=$(builtin cd /mnt/c && cmd.exe /d /c 'echo %LOCALAPPDATA%' 2>/dev/null) || return 1
+    appdata=$(wslpath -u "${appdata%$'\r'}") || return 1
+    [[ -n $appdata ]] && print -r -- "$appdata/dotfiles"
+}
+
+function dotsync() {
+    emulate -L zsh
+    local deploy
+    if [[ $HOST_OS == wsl ]] && (( $+commands[cmd.exe] )) &&
+        deploy=$(maintain::pwsh_deploy) && [[ -d $deploy/powershell ]]; then
+        maintain::sync_pwsh "$DOTFILES_ROOT" "$deploy" || return 1
+        print -r -- "Synced PowerShell to $deploy"
+    else
+        command python3 -I "$DOTFILES_ROOT/scripts/generate-tool-defaults.py" || return 1
+        print -r -- "Refreshed Zsh settings. No Windows deployment available."
+    fi
 }
 
 # Run only the deployed cache generators, never a user profile from a UNC path.
@@ -314,7 +346,9 @@ function maintain() {
     local run_install=0
     local run_zinit=0
     local run_windows=0
-    # All six unless --only/--skip narrow it. maintain::run reads this through dynamic
+    local plan=0 no_install=0 skip_cleanup=0
+    local -a labels=( system runtimes packages containers cleanup health services )
+    # All seven unless --only/--skip narrow it. maintain::run reads this through dynamic
     # scoping, same as log_file below.
     local -a maintain_phases=( 1 2 3 4 5 6 7 )
     local only_list="" skip_list=""
@@ -330,6 +364,10 @@ function maintain() {
             (--install)
                 run_install=1
                 ;;
+            (--plan) plan=1 ;;
+            (--no-install) no_install=1 ;;
+            (--skip-cleanup) skip_cleanup=1 ;;
+            (--only=|--skip=) print -ru2 -- "maintain: missing phase list"; return 2 ;;
             (--zinit)
                 run_zinit=1
                 ;;
@@ -340,14 +378,14 @@ function maintain() {
                 # Guard the shift: with --only as the last word there is no ${2}, and the
                 # extra shift underflows with "shift count must be <= $#" before the empty
                 # value is ever validated below.
-                (( $# >= 2 )) || { print -ru2 -- "maintain: --only needs a phase list, e.g. --only 3,5"; return 2 }
+                [[ -n ${2:-} ]] || { print -ru2 -- "maintain: --only needs a phase list, e.g. --only 3,5"; return 2 }
                 only_list="${2}"; shift
                 ;;
             (--only=*)
                 only_list="${1#*=}"
                 ;;
             (--skip)
-                (( $# >= 2 )) || { print -ru2 -- "maintain: --skip needs a phase list, e.g. --skip 1"; return 2 }
+                [[ -n ${2:-} ]] || { print -ru2 -- "maintain: --skip needs a phase list, e.g. --skip 1"; return 2 }
                 skip_list="${2}"; shift
                 ;;
             (--skip=*)
@@ -369,6 +407,10 @@ function maintain() {
         return 2
     fi
 
+    if (( run_install && no_install )); then
+        print -ru2 -- "maintain: --install and --no-install are mutually exclusive"
+        return 2
+    fi
     if [[ -n "${only_list}${skip_list}" ]]; then
         # Concatenate into a plain variable first. ${(s:,:)${a}${b}} is not valid — a flag
         # applies to ONE nested expansion, not to two glued together, and zsh rejects the
@@ -383,22 +425,31 @@ function maintain() {
             return 2
         fi
         local ph
+        local -a ids
         for ph in "${requested[@]}"; do
-            if [[ "${ph}" != <1-7> ]]; then
-                print -ru2 -- "maintain: '${ph}' is not a phase number (1-7)"
+            if [[ $ph == [1-7] ]]; then
+                ids+=("$ph")
+            elif (( ${labels[(Ie)$ph]} )); then
+                ids+=("${labels[(Ie)$ph]}")
+            else
+                print -ru2 -- "maintain: unknown phase '${ph}'"
                 return 2
             fi
         done
         if [[ -n "${only_list}" ]]; then
-            maintain_phases=( ${(on)requested} )
+            maintain_phases=( ${(onu)ids} )
         else
-            maintain_phases=( ${maintain_phases:|requested} )
+            maintain_phases=( ${maintain_phases:|ids} )
         fi
-        # Joined separately: a (j:…:) flag and a :- default cannot share one expansion
-        # (zsh rejects it as "bad substitution"), and --skip 1,2,3,4,5,6 makes empty real.
-        local phases_desc="${(j:, :)maintain_phases}"
-        print -r -- "▸ Phases this run: ${phases_desc:-none}"
+        no_install=1
     fi
+    (( skip_cleanup )) && maintain_phases=( ${maintain_phases:#5} )
+    local -a selected
+    local phase_id
+    for phase_id in "${maintain_phases[@]}"; do selected+=("$labels[$phase_id]"); done
+    local phases_desc="${(j:,:)selected}"
+    print -r -- "Phases: ${phases_desc:-none}"
+    (( plan || ! ${#maintain_phases} )) && return 0
 
     # The install.sh opt-in is asked HERE, not inside maintain::run: that function's stdout is
     # the tee pipe, and a prompt written into a pipe is exactly the trap that made the
@@ -416,7 +467,7 @@ function maintain() {
     # stay fully unattended.
     local install_script="${ZDOTDIR:A:h:h}/install.sh"
     [[ "${HOST_OS}" == "termux" ]] && install_script="${ZDOTDIR:A:h:h}/termux/install.sh"
-    if (( ! run_install )) && [[ -t 0 && -r "${install_script}" ]]; then
+    if (( ! run_install && ! no_install )) && [[ -t 0 && -r "${install_script}" ]]; then
         local reply=""
         read -r "reply?▸ Run dotfiles install.sh as part of this run? [y/N] "
         [[ "${reply}" == [yY]* ]] && run_install=1
@@ -1392,15 +1443,12 @@ function maintain::run() {
     # drift, and the drift is invisible until a newly added fragment silently never
     # deploys.
     if [[ "${HOST_OS}" == "wsl" && "${in_container}" != "true" ]] && (( $+commands[cmd.exe] )); then
-        # cd to a drive path first so cmd.exe doesn't warn about a UNC cwd.
-        local win_local_appdata pwsh_deploy
-        win_local_appdata="$(builtin cd /mnt/c && cmd.exe /c 'echo %LOCALAPPDATA%' 2>/dev/null | tr -d '\r')"
-        [[ -n "${win_local_appdata}" ]] && win_local_appdata="$(wslpath -u "${win_local_appdata}" 2>/dev/null)"
-        pwsh_deploy="${win_local_appdata}/dotfiles"
+        local pwsh_deploy
+        pwsh_deploy=$(maintain::pwsh_deploy)
 
         # Only refresh an EXISTING deployment. Creating one here would leave files on disk
         # that no $PROFILE points at — linking is install.ps1's job, not this function's.
-        if [[ -n "${win_local_appdata}" && -d "${pwsh_deploy}/powershell" ]]; then
+        if [[ -n "${pwsh_deploy}" && -d "${pwsh_deploy}/powershell" ]]; then
             maintain::hdr "PowerShell profile sync (${pwsh_deploy})"
             if ! maintain::sync_pwsh "$DOTFILES_ROOT" "$pwsh_deploy"; then
                 failures+=("pwsh profile sync")
@@ -1422,7 +1470,7 @@ function maintain::run() {
             if (( ! $+commands[pwsh.exe] )); then
                 print -r -- "    pwsh.exe is not reachable from WSL"
                 failures+=("Windows maintain (pwsh.exe unavailable)")
-            elif [[ ! -r "${win_profile}" ]]; then
+            elif [[ -z "$pwsh_deploy" || ! -r "${win_profile}" ]]; then
                 print -r -- "    deployed profile missing: ${win_profile}"
                 failures+=("Windows maintain (deployment unavailable)")
             else
@@ -2368,6 +2416,7 @@ print(f"standard={standard} esm-apps={apps} esm-infra={infra} third-party={third
 
     print -r -- $'\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'
     print -r -- "✅ Maintenance Complete!"
+    print -r -- "   Phases: ${phases_desc}"
     printf '   Elapsed:           %dm %02ds\n' $(( elapsed / 60 )) $(( elapsed % 60 ))
     print -r -- "   Storage Available: ${initial_df} ➔ ${final_df}"
     if [[ -n "${zi_report}" ]]; then

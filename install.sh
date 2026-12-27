@@ -667,6 +667,9 @@ echo "Verifying mise installations..."
 verify_tool "node" "node --version"
 verify_tool "yarn" "yarn --version"
 verify_tool "python" "python --version"
+if mise which python &>/dev/null; then
+    mise exec -- python -I "${DOTFILES_ROOT}/scripts/generate-tool-defaults.py"
+fi
 verify_tool "rustc" "rustc --version"
 verify_tool "cargo" "cargo --version"
 verify_tool "uv" "uv --version"

@@ -1,0 +1,21 @@
+# Generated from config/shared/keys.toml.
+bindkey '^a' beginning-of-line
+bindkey '^e' end-of-line
+bindkey '^b' backward-char
+bindkey '^f' forward-word
+bindkey '^u' backward-kill-line
+bindkey '^k' kill-line
+bindkey '^w' backward-kill-word
+bindkey '^[^?' backward-kill-word
+bindkey '^y' yank
+bindkey '^[[1;5D' backward-word
+bindkey '^[[1;5C' forward-word
+bindkey '^[[1;3D' backward-word
+bindkey '^[[1;3C' forward-word
+bindkey '^[[A' up-line-or-beginning-search
+bindkey '^[[B' down-line-or-beginning-search
+bindkey '^p' up-line-or-beginning-search
+bindkey '^n' down-line-or-beginning-search
+bindkey '^r' history-incremental-search-backward
+bindkey '^i' expand-or-complete
+bindkey '^[[Z' reverse-menu-complete

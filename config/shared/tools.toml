@@ -1,0 +1,32 @@
+# Shared defaults for tools without a native config for these settings.
+# Run python3 scripts/generate-tool-defaults.py after editing, or use dotsync.
+
+[bat]
+theme = "OneHalfDark"
+
+[fzf]
+options = "--height 40% --layout=reverse --border --info=inline"
+# Use the shared ripgrep config for hidden files, symlinks and exclusions.
+files = 'rg --files --glob "!snap/*"'
+directories = "fd --type d"
+preview = "--preview 'bat --style=numbers --color=always --line-range :500 {}'"
+
+[zoxide]
+options = "--bind=ctrl-z:ignore --exit-0 --height=40% --inline-info --no-sort --reverse --select-1 --preview='eza -la {2..}'"
+
+[eza]
+short = ["--color=auto", "--group-directories-first"]
+long = ["--long", "--header", "--group"]
+tree = ["--all", "--git-ignore", "--ignore-glob=.git", "--tree"]
+
+[fd]
+flags = ["--hidden", "--ignore-case", "--follow"]
+exclude = [".cargo", "node_modules", ".git", ".cache", "cache", "vendor", "tmp", ".npm", "*.bak", "bundles", "build"]
+
+# First matching file wins. Bun projects sometimes retain an npm lockfile.
+# Only Yarn uses "upgrade" for dependencies. "bun upgrade" updates Bun itself.
+[runner]
+bun = { files = ["bun.lockb", "bun.lock"], scripts = "run", upgrade = "update" }
+yarn = { files = ["yarn.lock"], scripts = "", upgrade = "upgrade" }
+pnpm = { files = ["pnpm-lock.yaml"], scripts = "", upgrade = "update" }
+npm = { files = ["package-lock.json", "package.json"], scripts = "run", upgrade = "update" }

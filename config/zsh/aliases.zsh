@@ -37,6 +37,8 @@ function reload_zsh() {
 }
 alias rebash="reload_zsh"
 
+function doctor() { command python3 -I "$DOTFILES_ROOT/scripts/doctor-tools.py" }
+
 alias dirzshrc="grep -nT '^#|' \"${HOME}/.zshrc\""
 alias zshrc="vim \"${HOME}/.zshrc\""
 # vpr: Edit and reload .zshrc in one command
@@ -233,18 +235,18 @@ function ls() {
 	# Fall back to regular ls if eza is not installed
 	(( $+commands[eza] )) || { command ls --color=auto "$@"; return; }
 
-	eza --color=auto "$@"
+	eza "${EzaShort[@]}" "$@"
 }
 
 ## Use a long listing format ##
 # List with human readable filesizes
-alias l='eza --color=auto --long --header --group --group-directories-first'
+alias l='eza "${EzaBase[@]}"'
 # List all, with human readable filesizes
-alias ll='eza --color=auto --long --header --group --all --group-directories-first'
+alias ll='eza "${EzaBase[@]}" --all'
 # Same as above, but ordered by size
-alias lls='eza --color=auto --long --header --group --all --group-directories-first --sort size'
+alias lls='eza "${EzaBase[@]}" --all --sort size'
 # Same as above, but ordered by date
-alias lt='eza --color=auto --long --header --group --all --group-directories-first --reverse --sort oldest'
+alias lt='eza "${EzaBase[@]}" --all --reverse --sort oldest'
 # 🌲 Tree listings (levels 2/3/4). Functions, not aliases, because the tool check has to
 # happen at CALL time: eza is installed by zinit, so it is not on PATH yet when this file
 # is sourced — a `(( $+commands[eza] ))` guard evaluated here would be false and silently
@@ -270,8 +272,7 @@ function tree_listing() {
     local level="${1}"
     shift
     if (( $+commands[eza] )); then
-        eza --color=auto --long --header --group --all --group-directories-first \
-            --git-ignore --ignore-glob='.git' --tree --level="${level}" "$@"
+        eza "${EzaBase[@]}" "${EzaTree[@]}" --level="${level}" "$@"
         return
     fi
     command tree -L "${level}" "$@"
@@ -283,9 +284,9 @@ function lllt() { tree_listing 3 "$@" }
 # Show tree level 4
 function llllt() { tree_listing 4 "$@" }
 # Show hidden files ##
-alias l.='eza --color=auto --long --header --group --all --group-directories-first --list-dirs .*'
+alias l.='eza "${EzaBase[@]}" --all --list-dirs .*'
 # Show only directories
-alias ld='eza --color=auto --long --header --group --all --group-directories-first --only-dirs'
+alias ld='eza "${EzaBase[@]}" --all --only-dirs'
 
 ## show history on h
 alias h="history"
@@ -377,34 +378,17 @@ alias hgrep="history 1 | grep"
 
 alias br="broot"
 
-# fd exclusion patterns used by fdf/fdd below (defined only here, not in .zshenv)
-typeset -ga _fd_excludes=(
-    .cargo
-    node_modules
-    .git
-    .cache
-    cache
-    vendor
-    tmp
-    .npm
-    "*.bak"
-    bundles
-    build
-)
-typeset -g FD_EXCLUDE_PATTERN="{${(j:,:)_fd_excludes}}"
-unset _fd_excludes
-
 # Find files with fd (enhanced find for files)
 # Usage: fdf <pattern>
 # Example: fdf "*.js"
 function fdf() {
-	fd --hidden --ignore-case --follow --type f --exclude "${FD_EXCLUDE_PATTERN}" "$@"
+	fd "${FdBase[@]}" --type f "$@"
 }
 # Find directories with fd (enhanced find for directories)
 # Usage: fdd <pattern>
 # Example: fdd "node_modules"
 function fdd() {
-	fd --hidden --ignore-case --follow --type d --exclude "${FD_EXCLUDE_PATTERN}" "$@"
+	fd "${FdBase[@]}" --type d "$@"
 }
 
 # 📄 Ripgrep: batgrep (bat-extras) on a terminal for syntax-highlighted context
@@ -640,46 +624,8 @@ function unzipd() {
 	fi
 }
 
-# =======================================================================================
-# Node/NPM/Yarn Enhanced Aliases
-# =======================================================================================
-
-# NPM shortcuts
-alias ni="npm install"
-alias nid="npm install --save-dev"
-alias nig="npm install -g"
-alias nrd="npm run dev"
-alias nrb="npm run build"
-alias nrs="npm run start"
-alias nrt="npm run test"
-alias nrl="npm run lint"
-alias nrf="npm run format"
-alias nci="npm ci"  # Clean install from package-lock.json
-alias ncc="npm cache clean --force"
-alias nou="npm outdated"
-alias nup="npm update"
-
-# Yarn shortcuts (enhanced from existing ya, yad)
-# Add yarn package
-# Usage: ya <package>
-function ya() { yarn add "$@"; }
-# Add yarn dev dependency
-# Usage: yad <package>
-function yad() { yarn add -D "$@"; }
-alias yi="yarn install"
-alias yag="yarn global add"
-alias yrm="yarn remove"
-alias yup="yarn upgrade"
-alias yui="yarn upgrade-interactive"  # Interactive upgrade
-alias yout="yarn outdated"
-alias ycc="yarn cache clean"
-
-# pnpm (if you use it)
-alias pi="pnpm install"
-alias pna="pnpm add"
-alias pnad="pnpm add -D"
-alias pr="pnpm remove"
-
+# Literal commands and lockfile precedence are shared with PowerShell.
+source "${ZDOTDIR}/shared-aliases.zsh"
 # Quick package.json operations
 # Not on Termux: there `pkg` IS the package manager, and this alias turned `pkg update`
 # into `vim package.json update`.
@@ -687,15 +633,6 @@ alias pr="pnpm remove"
 alias pkgj="cat package.json | jq"  # Pretty print with jq
 
 # Git Aliases and functions
-# Quick git checkout
-# Usage: c <branch>
-function c() { git checkout "$@"; }
-# Quick git branch
-# Usage: b [branch-name]
-function b() { git branch "$@"; }
-alias gcam="git commit -a --amend"
-alias gc="git commit -am"
-alias gs="git status"
 # Removed: conflicted with forgit::diff
 # alias gd="git diff --ignore-all-space --ignore-space-at-eol --ignore-space-change --ignore-blank-lines"
 
@@ -736,7 +673,7 @@ function _validate_and_apply_git_prepend() {
 # Git pull with .git_cli_prepend support
 # Usage: gp
 function gp() {
-	_validate_and_apply_git_prepend git pull
+	_validate_and_apply_git_prepend git pull "$@"
 }
 
 # Git push with auto-upstream and .git_cli_prepend support
@@ -863,34 +800,11 @@ function groot() {
 }
 alias gr='groot'  # Quick alias
 
-# Enhanced Git shortcuts
-alias gst="git stash"
-alias gstp="git stash pop"
-alias gstl="git stash list"
-alias gsts="git stash show -p"
-
-alias gcheck="git checkout"  # `gco` belongs to forgit::checkout::commit
-alias gcob="git checkout -b"
 alias gcom="git checkout master || git checkout main"
-
-alias gf="git fetch"
-alias gfa="git fetch --all"
-alias gfp="git fetch --prune"
-
 # Guarded `git reset --hard`. Named `ghard`, not `grh`: forgit claims `grh` for
 # forgit::reset::head (an interactive unstage, which is a different operation).
 # Delegates to git_reset so both entry points share one confirmation prompt.
 function ghard() { git_reset "$@"; }
-alias grsoft="git reset --soft"
-
-alias glg="git log --graph --oneline --decorate"
-alias glga="git log --graph --oneline --decorate --all"
-alias glgp="git log -p"  # Show patches
-
-alias gaa="git add --all"
-alias gap="git add --patch"
-alias gcan="git commit --amend --no-edit"
-alias grst="git restore --staged"  # `grs` belongs to forgit::restore
 
 # WIP (Work In Progress) helpers
 alias gwip="git add -A && git commit -m 'WIP' --no-verify"
@@ -1007,12 +921,6 @@ alias -g T="| tail"
 alias -g U="| uniq"
 alias -g X="| xsel -b"
 alias -g FF="-print0 | xargs -0 -I FILE"
-
-# =======================================================================================
-# Yarn Aliases and functions
-# =======================================================================================
-alias yd="yarn dev"
-alias yb="yarn build"
 
 # =======================================================================================
 # Laravel Aliases and functions
@@ -1139,7 +1047,7 @@ function dcu() {
 	elif [[ -e "docker.sh" ]]; then
 		./docker.sh "$@"
 	else
-		dc up -d
+		dc up -d "$@"
 	fi
 }
 
@@ -1148,14 +1056,6 @@ function dcu() {
 function dcip() { docker inspect --format '{{$e := . }}{{with .NetworkSettings}} {{$e.Name}}
 {{range $index, $net := .Networks}}{{$index}} IP:{{.IPAddress}}; Gateway:{{.Gateway}}
 {{end}}{{end}}' $(dcp -q); }
-
-# Follow docker compose logs
-# Usage: dclo
-function dclo() { dc logs -tf; }
-
-# List docker compose processes
-# Usage: dcp [args...]
-function dcp() { dc ps "$@"; }
 
 # Resolve a Docker Compose service name to a single container id.
 # Prints nothing and returns non-zero when the service isn't running.
@@ -1227,26 +1127,6 @@ function dcebr() {
 # The docker shortcuts below are functions rather than aliases so they can take
 # extra flags in any position, be used in pipes and command substitutions, and
 # apply defaults of their own. An alias can only ever prepend a fixed prefix.
-
-# Get latest container ID
-# Usage: dl [docker ps flags...]
-# Example: dl                    /  dip "$(dl)"
-function dl() { docker ps -l -q "$@"; }
-
-# Get container process
-# Usage: dps [docker ps flags...]
-# Example: dps --filter status=running
-function dps() { docker ps "$@"; }
-
-# Get processes including stopped containers
-# Usage: dpa [docker ps flags...]
-# Example: dpa --filter status=exited
-function dpa() { docker ps -a "$@"; }
-
-# Get images
-# Usage: di [docker images flags...]
-# Example: di --filter dangling=true
-function di() { docker images "$@"; }
 
 # Get container IP addresses
 # Usage: dip [container...]        (defaults to the latest container)
@@ -1879,38 +1759,22 @@ function run() {
     echo "Example: run dev"
     return 1
   fi
-
-  # "install", "outdated" and "upgrade" are package manager commands rather than scripts:
-  # `npm run install` and `bun run outdated` look for a package.json script of that name
-  # and fail without one. An empty array expands to no words at all, even quoted.
-  local -a run_subcommand=(run)
-  [[ "${1}" == (install|outdated|upgrade) ]] && run_subcommand=()
-
-  # "upgrade" means updating dependencies, which bun, pnpm and npm call "update". This is
-  # not cosmetic: `bun upgrade` replaces the Bun binary itself. Yarn 1 keeps the original
-  # words because it is the reverse: `yarn upgrade` is the command, `yarn update` a script.
-  local -a update_args=("$@")
-  [[ "${1}" == "upgrade" ]] && update_args[1]="update"
-
-  # bun is checked first: it writes bun.lockb (<1.2) or bun.lock (1.2+), but bun
-  # projects frequently still carry a package-lock.json from before the switch, which
-  # would otherwise fall through to npm below.
-  if [[ -f "bun.lockb" ]] || [[ -f "bun.lock" ]]; then
-    echo "📦 Using Bun"
-    bun "${run_subcommand[@]}" "${update_args[@]}"
-  elif [[ -f "yarn.lock" ]]; then
-    echo "📦 Using Yarn"
-    yarn "$@"
-  elif [[ -f "pnpm-lock.yaml" ]]; then
-    echo "📦 Using pnpm"
-    pnpm "${update_args[@]}"
-  elif [[ -f "package-lock.json" ]] || [[ -f "package.json" ]]; then
-    echo "📦 Using npm"
-    npm "${run_subcommand[@]}" "${update_args[@]}"
-  else
-    echo "❌ No package.json found"
-    return 1
-  fi
+  local rule file manager scripts upgrade
+  local -a prefix
+  for rule in "${_dotfiles_runners[@]}"; do
+    IFS=: read -r file manager scripts upgrade <<< "$rule"
+    [[ -f $file ]] || continue
+    case $1 in
+      (install|outdated) ;;
+      (upgrade) argv[1]=$upgrade ;;
+      (*) [[ -n $scripts ]] && prefix=("$scripts") ;;
+    esac
+    print -r -- "📦 Using $manager"
+    "$manager" "${prefix[@]}" "$@"
+    return
+  done
+  print -ru2 -- "No package.json found"
+  return 1
 }
 
 # Docker system cleanup - removes everything

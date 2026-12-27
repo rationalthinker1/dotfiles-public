@@ -75,6 +75,16 @@ function source_if_exists() {
 # ==============================================================================
 # Load Local Overrides
 # ==============================================================================
+# Refresh our own defaults on reload without clobbering user overrides.
+function _dotfiles_default() {
+    if [[ -z ${(P)1} || ${(P)1} == "${_dotfiles_tool_env[$1]}" ]]; then
+        export "$1=$2"
+        _dotfiles_tool_env[$1]=$2
+    fi
+}
+source_if_exists "${ZDOTDIR}/tool-defaults.zsh"
+unfunction _dotfiles_default
+export RIPGREP_CONFIG_PATH="${RIPGREP_CONFIG_PATH:-${XDG_CONFIG_HOME}/ripgrep/.ripgreprc}"
 source_if_exists "${ZDOTDIR}/local.zsh"
 
 # ==============================================================================
@@ -298,23 +308,8 @@ fi
 # Use emacs keymap (vi-mode config was removed - see git history if reviving it)
 bindkey -e
 
-# ⌨️ Ctrl-based navigation
-bindkey '^a' beginning-of-line        # Ctrl+A: Go to beginning of line
-bindkey '^e' end-of-line              # Ctrl+E: Go to end of line
-bindkey '^u' backward-kill-line       # Ctrl+U: Delete to start of line
-bindkey '^k' kill-line                # Ctrl+K: Delete to end of line
-bindkey '^w' backward-kill-word       # Ctrl+W: Delete word backward
-bindkey '^y' yank                     # Ctrl+Y: Paste (yank)
-bindkey '^b' backward-char            # Ctrl+B: Move backward one char
-bindkey '^f' forward-char             # Ctrl+F: Move forward one char
 bindkey '^d' delete-char-or-list      # Ctrl+D: Delete char or show completions
 bindkey '^h' backward-delete-char     # Ctrl+H: Backspace
-
-# ⌨️ Word movement (Ctrl+Arrow keys and Alt+Arrow keys)
-bindkey "^[[1;5C" forward-word        # Ctrl+Right: Forward word
-bindkey "^[[1;5D" backward-word       # Ctrl+Left: Backward word
-bindkey "^[[1;3C" forward-word        # Alt+Right: Forward word
-bindkey "^[[1;3D" backward-word       # Alt+Left: Backward word
 
 # ⌨️ Home/End keys (multiple terminal types)
 bindkey '\e[1~'   beginning-of-line   # Linux console
@@ -337,10 +332,8 @@ autoload -Uz up-line-or-beginning-search down-line-or-beginning-search
 zle -N up-line-or-beginning-search
 zle -N down-line-or-beginning-search
 
-bindkey '^[[A' up-line-or-beginning-search     # Up arrow
-bindkey '^[[B' down-line-or-beginning-search   # Down arrow
-bindkey '^P' up-line-or-beginning-search       # Ctrl+P
-bindkey '^N' down-line-or-beginning-search     # Ctrl+N
+# Atuin and fzf-tab take over their bindings when the plugins load.
+source "${ZDOTDIR}/shared-keys.zsh"
 
 # ==============================================================================
 # Edit Command Line in $EDITOR (Ctrl+X Ctrl+E)
@@ -647,11 +640,6 @@ fi
 # 💡 FZF - Fuzzy finder for files, commands, history
 # Usage: Ctrl+T (files), Ctrl+R (history), Alt+C (directories)
 # Integrates with many other plugins for fuzzy search everywhere
-export FZF_DEFAULT_COMMAND="rg --files --smart-case --hidden --follow --glob '!{.git,node_modules,vendor,oh-my-zsh,antigen,build,snap/*,*.lock}'"
-export FZF_CTRL_T_COMMAND="${FZF_DEFAULT_COMMAND}"
-export FZF_ALT_C_COMMAND="fd --type d"
-export FZF_DEFAULT_OPTS="--height 40% --layout=reverse --border --info=inline"
-export FZF_CTRL_T_OPTS="--preview 'bat --style=numbers --color=always --line-range :500 {}'"
 # `nocompile` (bare, NOT nocompile'!') silences "No files for compilation found" +
 # "∞zinit-compile-plugin-hook hook returned with 1". fzf's repo root holds no
 # *.plugin.zsh for zwc byte-compilation, but with an atclone present and no nocompile
@@ -734,7 +722,6 @@ zi light z-shell/zsh-fancy-completions
 
 # 📁 Zoxide - Fast, smart directory jumper based on frequency
 # Usage: `z <pattern>` - jump to most-frequent matching directory
-_ZO_FZF_OPTS="--bind=ctrl-z:ignore --exit-0 --height=40% --inline-info --no-sort --reverse --select-1 --preview='eza -la {2..}'"
 zi ice if'[[ ${HOST_OS} != termux ]]' lucid wait'1' as"command" from"gh-r" \
     atclone"./zoxide init zsh --cmd z > init.zsh" \
     atpull"%atclone" src"init.zsh" nocompile'!'
@@ -773,7 +760,6 @@ zi load eza-community/eza
 # 🔎 Ripgrep - Lightning-fast recursive grep with smart defaults
 # Usage: `rg "pattern"` - searches files recursively, respects .gitignore
 # Auto-pipes through less with `rg()` function in aliases.zsh
-export RIPGREP_CONFIG_PATH="${XDG_CONFIG_HOME}/ripgrep/.ripgreprc"
 zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' pick='*/rg' nocompile'!'
 zi load BurntSushi/ripgrep
 
@@ -850,7 +836,6 @@ fi
 # 🦇 Bat - Cat clone with syntax highlighting and git integration
 # Usage: Already aliased to `cat` - shows line numbers and syntax colors
 # Original cat available as `rcat`
-export BAT_THEME="OneHalfDark"
 zi ice if'[[ ${HOST_OS} != termux ]]' wait'2' lucid from'gh-r' as'command' mv"bat* -> bat" pick"bat/bat" nocompile'!'
 zi load sharkdp/bat
 

@@ -1,0 +1,69 @@
+# Literal command prefixes. Additional words are passed through as arguments.
+# Keep interactive pickers, confirmations and OS-specific wrappers in each shell.
+[git]
+gs = "status"
+gc = "commit -am"
+gcam = "commit -a --amend"
+gcan = "commit --amend --no-edit"
+gaa = "add --all"
+gap = "add --patch"
+grst = "restore --staged"
+grsoft = "reset --soft"
+gcheck = "checkout"
+gcob = "checkout -b"
+c = "checkout"
+b = "branch"
+gf = "fetch"
+gfa = "fetch --all"
+gfp = "fetch --prune"
+glg = "log --graph --oneline --decorate"
+glga = "log --graph --oneline --decorate --all"
+glgp = "log -p"
+gst = "stash"
+gstp = "stash pop"
+gstl = "stash list"
+gsts = "stash show -p"
+
+[npm]
+ni = "install"
+nid = "install --save-dev"
+nig = "install -g"
+nrd = "run dev"
+nrb = "run build"
+nrs = "run start"
+nrt = "run test"
+nrl = "run lint"
+nrf = "run format"
+nci = "ci"
+ncc = "cache clean --force"
+nou = "outdated"
+nup = "update"
+
+[yarn]
+ya = "add"
+yad = "add -D"
+yi = "install"
+yag = "global add"
+yrm = "remove"
+yup = "upgrade"
+yui = "upgrade-interactive"
+yout = "outdated"
+ycc = "cache clean"
+yd = "dev"
+yb = "build"
+
+[pnpm]
+pi = "install"
+pna = "add"
+pnad = "add -D"
+pr = "remove"
+
+[docker]
+dl = "ps -l -q"
+dps = "ps"
+dpa = "ps -a"
+di = "images"
+
+[dc]
+dclo = "logs -tf"
+dcp = "ps"

@@ -1,3 +1,9 @@
+[color]
+	ui = auto
+[log]
+	decorate = auto
+[diff]
+	colorMoved = default
 [alias]
 	search = "!f() { git log --oneline -S\"$1\"; }; f"
 	between = "!f() { git log --oneline \"$1\"..\"${2:-HEAD}\"; }; f"

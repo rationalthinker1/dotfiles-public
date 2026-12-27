@@ -1,0 +1,8 @@
+config/atuin
+config/git/aliases.gitconfig
+config/git/ignore
+config/mise/config.toml
+config/ripgrep/.ripgreprc
+config/shared
+config/zsh/references
+scripts/doctor-tools.py

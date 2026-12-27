@@ -249,7 +249,13 @@ tool_version() {
     esac
     printf '%s' "${out:-(version unknown)}" | cut -c1-60
 }
-for c in git tmux fzf rg fd eza bat zoxide atuin broot delta gh jq curl unzip rsync cloudflared; do
+inventory=(git tmux broot curl unzip rsync cloudflared)
+while IFS=, read -r name zinit _; do
+    if [[ "$name" != Command && ( -n "$zinit" || "$name" == mise ) ]]; then
+        inventory+=("$name")
+    fi
+done < "${DOTFILES_ROOT}/config/shared/cli.csv"
+for c in "${inventory[@]}"; do
     if bin="$(command -v "${c}" 2>/dev/null)"; then
         ok "${c}: $(tool_version "${bin}")"
     elif bin="$(find "${XDG_DATA_HOME}/zinit" -maxdepth 5 -name "${c}" -type f -perm -u+x 2>/dev/null | head -1)" \

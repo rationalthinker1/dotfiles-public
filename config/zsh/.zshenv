@@ -171,7 +171,7 @@ export GOPATH="${XDG_DATA_HOME}/go"
 export GOBIN="${GOPATH}/bin"
 
 # Atuin
-export ATUIN_CONFIG_DIR="${XDG_CONFIG_HOME}/atuin"
+export ATUIN_CONFIG_DIR="${ATUIN_CONFIG_DIR:-${XDG_CONFIG_HOME}/atuin}"
 
 # gf patterns
 export GF_PATH="${XDG_CONFIG_HOME}/gf"

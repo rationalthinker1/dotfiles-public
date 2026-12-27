@@ -177,6 +177,7 @@ flushing pending writes on exit.
 | `profile.ps1` | Entry point. Helpers, then sources the fragments below. |
 | `psreadline.ps1` | Autosuggestions, key bindings, history filtering. |
 | `tools.ps1` | zoxide / atuin / PSFzf / oh-my-posh / completers, shared tool env. |
+| `tool-defaults.ps1` | Generated tool settings and argument lists from `config/shared/tools.toml`. |
 | `atuin.ps1` | Windows history writer, loaded inside the Atuin module. |
 | `default.omp.json` | Default prompt with native Git status. A local `theme.omp.json` or the bundled Powerlevel10k theme takes precedence. |
 | `aliases.ps1` | Aliases and helper functions. |
@@ -312,6 +313,11 @@ Also ported: `serve` `note` `dirsize` `replace-in-files` `unzipd` `bak` `bakt` `
 `hgrep` `ports` `myip_local`, the `llt`/`lllt`/`llllt` tree ladder and `l.`, and the git
 helpers `gse` `git-clone` `gpuf` `cc`.
 
+Paste a GitHub SSH URL like `git@github.com:owner/repo.git` on its own line in
+interactive PowerShell and press Enter. The shell runs `git-clone` and enters
+the new directory only if cloning succeeds. Use `git-clone` explicitly for
+other hosts, options or a custom destination.
+
 `dotsync` re-copies the repo into the deployed directory (see **Why a copy** above);
 `dotfiles` cd's to the git repo when WSL is up, and warns and opens the deployed copy when
 it is not.
@@ -330,7 +336,7 @@ not exist here.
 
 | Phase | What runs |
 |---|---|
-| 1. Package managers | `winget upgrade --all --include-unknown`, `scoop update`/`update *`/`cleanup *`, `choco upgrade all` |
+| 1. Package managers | `winget upgrade --all`, `scoop update`/`update *`/`cleanup *`, `choco upgrade all` |
 | 2. Runtimes & modules | PowerShell modules, `mise upgrade`, `rustup update`, `gh extension upgrade --all`, `claude update` |
 | 3. Global packages | npm, pnpm, uv (self + tools), pipx, `cargo install-update`, `atuin sync` |
 | 4. Dotfiles deployment | Refresh `%LOCALAPPDATA%\dotfiles` with `dotsync` and prewarm PowerShell caches |
@@ -339,6 +345,9 @@ not exist here.
 
 ```powershell
 maintain              # or: update-all
+maintain -Plan        # preview the phases without running anything
+maintain -Only packages,health -Plan
+maintain -Skip 1,cleanup -Plan
 maintain -Install     # run install.ps1 first (needs WSL up — the repo lives there)
 maintain -NoInstall   # suppress the install prompt (used by WSL's explicit --windows bridge)
 maintain -Elevate     # one UAC prompt for winget + chocolatey, no question asked
@@ -346,6 +355,11 @@ maintain -NoElevate   # never elevate (chocolatey is then skipped)
 maintain -SkipCleanup # skip phase 5, the only phase that deletes anything
 maintain -Help
 ```
+
+In WSL the equivalent preview is `update-all --only packages,health --plan`.
+Both shells accept numbers and the names `system`, `runtimes`, `packages`,
+`cleanup` and `health`. Phase 4 is `deploy` in PowerShell and `containers`
+in WSL. WSL also has phase 7 for `services`.
 
 ### One UAC prompt, not one per package
 
@@ -427,15 +441,45 @@ their reason attached as you verify each shadow is deliberate.
 
 ## Shared with the ZSH side
 
-`config/atuin/`, `config/git/aliases.gitconfig`, `config/ripgrep/.ripgreprc`,
-`config/mise/config.toml` and `config/zsh/references/` are shell-agnostic and used by
-both. `tools.ps1` mirrors the `FZF_*` and `BAT_THEME` values from `.zshrc` so search
-behaviour matches in either shell.
+| Settings | Edit in the repo |
+|---|---|
+| Atuin picker, key bindings and filters | `config/atuin/config.toml` |
+| ripgrep options and exclusions, also used by the fzf file picker | `config/ripgrep/.ripgreprc` |
+| bat theme, fzf commands and preview, zoxide picker, eza flags, fd shortcuts and package runners | `config/shared/tools.toml` |
+| Git, package manager and Docker shortcuts | `config/shared/aliases.toml` |
+| Native Git aliases, display defaults and ignores | `config/git/aliases.gitconfig` and `config/git/ignore` |
+| Editing, word movement, history and completion bindings | `config/shared/keys.toml` |
+| Prompt palette and folder, status and Node icons | `powershell/default.omp.json` |
+| CLI package IDs for Zinit, WinGet and Scoop | `config/shared/cli.csv` |
+| Shared files to deploy alongside the PowerShell profile | `config/shared/deploy.txt` |
 
-"Shared" means *same tracked source*, not same file at runtime. zsh reads these in place;
-Windows reads the copies under `%LOCALAPPDATA%\dotfiles\config\` that `install.ps1` and
-`dotsync` deploy — otherwise the profile would reach into WSL again and reintroduce every
-problem the copy exists to avoid. **They therefore drift until you run `dotsync`.**
+`fdf` searches files and `fdd` searches directories. Both include hidden paths,
+follow symlinks and use the shared exclusion list. Plain `fd` keeps its native behavior.
+The `l`, `ll`, `lls`, `lt`, `ld`, `l.` and `llt` through `llllt` shortcuts use shared eza flags.
+Zsh keeps its interactive `cd` helper and `z`. PowerShell uses zoxide for `cd`.
+
+After editing, run `dotsync` in either shell. Open fresh tabs
+or run `reload` in PowerShell and `reload_zsh` in Zsh. Windows keeps the deployed
+files under `%LOCALAPPDATA%\dotfiles`. The same sync copies the mise config and
+reference sheets. Machine-specific overrides belong in `config/zsh/local.zsh`
+and the deployed `powershell/local.ps1`.
+
+Python 3.11+ renders tool defaults, aliases, key bindings and Zsh prompt settings
+during sync. Commit the generated files alongside the sources so a fresh install
+can use them before Python is available. Neither shell runs the generator on startup.
+
+Run `doctor` in each shell to check installed tools, Git aliases, generated files
+and the Windows deployment. Git for Windows reads shared defaults through an XDG
+include so personal settings in `~/.gitconfig` still win. On an existing Windows
+install, run `& "$env:LOCALAPPDATA\dotfiles\powershell\git-settings.ps1"` once
+after syncing to enable the include. The installer does this automatically.
+
+```sh
+# From the repo in WSL
+python3 scripts/generate-tool-defaults.py          # regenerate without deploying
+python3 scripts/generate-tool-defaults.py --check  # detect stale output
+python3 tests/scripts/tool-parity.py              # compare both profiles with stub commands
+```
 
 On Windows, `profile.ps1` sets `MISE_CONFIG_FILE` and `tools.ps1` sets
 `ATUIN_CONFIG_DIR` to point at those deployed copies. Both respect existing

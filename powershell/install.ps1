@@ -114,52 +114,13 @@ if (-not $SkipTools) {
     } else {
         if (-not $hasWinget) { Write-Warn 'winget not found — using scoop where a package is known' }
 
-        $tools = @(
-            @{ Command = 'fzf';         Winget = 'junegunn.fzf';            Scoop = 'fzf' }
-            @{ Command = 'zoxide';      Winget = 'ajeetdsouza.zoxide';      Scoop = 'zoxide' }
-            @{ Command = 'atuin';       Winget = 'Atuinsh.Atuin';           Scoop = 'atuin' }
-            @{ Command = 'bat';         Winget = 'sharkdp.bat';             Scoop = 'bat' }
-            @{ Command = 'fd';          Winget = 'sharkdp.fd';              Scoop = 'fd' }
-            @{ Command = 'rg';          Winget = 'BurntSushi.ripgrep.MSVC'; Scoop = 'ripgrep' }
-            @{ Command = 'eza';         Winget = 'eza-community.eza';       Scoop = 'eza' }
-            @{ Command = 'delta';       Winget = 'dandavison.delta';        Scoop = 'delta' }
-            @{ Command = 'jq';          Winget = 'jqlang.jq';               Scoop = 'jq' }
-            @{ Command = 'gh';          Winget = 'GitHub.cli';              Scoop = 'gh' }
-            # lazygit is the one name here NOT in scoop's `main` bucket; Bucket makes the
-            # scoop route add `extras` first, but only if that fallback actually fires.
-            @{ Command = 'lazygit';     Winget = 'JesseDuffield.lazygit';   Scoop = 'lazygit'; Bucket = 'extras' }
-            @{ Command = 'oh-my-posh';  Winget = 'JanDeDobbeleer.OhMyPosh'; Scoop = 'oh-my-posh' }
-
-            # Tools that aliases.ps1 already wraps. Without these the wrappers are dead:
-            # du/df/top/http/dig have no fallback branch, so the names simply stop
-            # resolving on a machine where the guard is false.
-            @{ Command = 'dust';        Winget = 'bootandy.dust';           Scoop = 'dust' }      # du
-            @{ Command = 'duf';         Winget = 'muesli.duf';              Scoop = 'duf' }       # df
-            @{ Command = 'procs';       Winget = 'dalance.procs';           Scoop = 'procs' }     # ps
-            @{ Command = 'btm';         Winget = 'Clement.bottom';          Scoop = 'bottom' }    # top
-            @{ Command = 'xh';          Winget = 'ducaale.xh';              Scoop = 'xh' }        # http
-            @{ Command = 'doggo';       Winget = 'MrKaran.Doggo';           Scoop = 'doggo' }     # dig
-            @{ Command = 'tldr';        Winget = 'dbrgn.tealdeer';          Scoop = 'tealdeer' }  # man
-            @{ Command = 'sd';          Winget = 'chmln.sd';                Scoop = 'sd' }        # replace-in-files
-            @{ Command = 'mise';        Winget = 'jdx.mise';                Scoop = 'mise' }      # completions in tools.ps1
-
-            # Previously unlisted or problematic tools resolved below:
-            #   ouch — not in the winget repository at all, so scoop is the only route.
-            #   7z   — winget has it, but installs to Program Files WITHOUT touching
-            #          PATH. Probe is what stops that looking uninstalled on every run:
-            #          without it the next bootstrap retries winget (which exits non-zero
-            #          for an already-installed package) and then falls through to scoop,
-            #          landing a second copy. A scoop install shims 7z onto PATH and is
-            #          found by the Get-Command check regardless.
-            @{ Command = 'ouch';        Winget = $null;                     Scoop = 'ouch' }
-            @{ Command = '7z';          Winget = '7zip.7zip';               Scoop = '7zip'
-               Probe = @(
-                   (Join-Path $env:ProgramFiles '7-Zip\7z.exe'),
-                   (Join-Path ${env:ProgramFiles(x86)} '7-Zip\7z.exe')
-               ) }
-        )
-
-        foreach ($tool in $tools) {
+        $inventory = Import-Csv -LiteralPath "$script:DotfilesRoot\config\shared\cli.csv"
+        foreach ($entry in $inventory) {
+            $tool = @{ Command = $entry.Command; Winget = $entry.Winget; Scoop = $entry.Scoop; Bucket = $entry.Bucket }
+            # WinGet installs 7-Zip outside PATH. Avoid a second copy via Scoop.
+            if ($tool.Command -eq '7z') {
+                $tool.Probe = @("$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe")
+            }
             if (Test-ToolPresent $tool) {
                 Write-Skip "$($tool.Command) already installed"
                 $script:Skipped += $tool.Command
@@ -278,6 +239,42 @@ foreach ($d in @($deployRoot, $deployPwsh)) {
     if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
 }
 
+# Shared, shell-agnostic configs the profile reads at runtime. Without these the env
+# vars in tools.ps1 would point back into WSL and reintroduce the dependency.
+$shared = Get-Content -LiteralPath "$repoRoot/config/shared/deploy.txt"
+foreach ($rel in $shared) {
+    $src = Join-Path $repoRoot $rel
+    if (-not (Test-Path -LiteralPath $src)) { continue }
+    $dst = Join-Path $deployRoot ($rel -replace '/', '\')
+    $dstParent = Split-Path -Parent $dst
+    if (-not (Test-Path -LiteralPath $dstParent)) { New-Item -ItemType Directory -Path $dstParent -Force | Out-Null }
+    Copy-Item -LiteralPath $src -Destination $dstParent -Recurse -Force
+}
+Write-Ok "shared configs -> ${deployRoot}\config"
+
+# Install the toolchains config.toml pins, as install.sh does on the zsh side. The profile
+# never installs (see Get-ToolInitScript), so without this a fresh machine warned
+# "mise WARN missing: …" on every start, with no node on PATH, until `maintain` ran.
+# Same env the profile sets in tools.ps1: the deployed config, and the asdf vim plugin
+# disabled (its list-all is bash and cannot run here). Idempotent: skips what is present.
+Write-Step 'mise toolchains'
+if (Get-Command mise -ErrorAction SilentlyContinue) {
+    $env:MISE_CONFIG_FILE = Join-Path $deployRoot 'config\mise\config.toml'
+    if (-not $env:MISE_DISABLE_TOOLS) { $env:MISE_DISABLE_TOOLS = 'asdf:mise-plugins/mise-vim' }
+    mise install --yes
+    if ($LASTEXITCODE -eq 0) { Write-Ok 'mise tools installed' }
+    else { Write-Warn "mise install exited ${LASTEXITCODE}; re-run 'mise install' to see why" }
+    # Bootstrap ships prebuilt defaults. Refresh local edits once Python is available.
+    $python = mise which python 2>$null
+    if ($LASTEXITCODE -eq 0 -and $python) {
+        & $python -I (Join-Path $repoRoot 'scripts/generate-tool-defaults.py')
+        if ($LASTEXITCODE) { throw 'Could not generate shared tool defaults' }
+    }
+} else {
+    # winget put mise on the persistent PATH, but this session's PATH predates it.
+    Write-Skip "mise not on this session's PATH yet; open a new shell and run 'mise install'"
+}
+
 # Globbed rather than listed, because THREE places copy this set — here, `dotsync` in
 # aliases.ps1, and the PowerShell step of config/zsh/functions/maintain.zsh — and a
 # hand-maintained list in three trees drifts. It already did: a newly added fragment is
@@ -296,24 +293,6 @@ foreach ($f in $fragments) {
 }
 Write-Ok "${copied} profile file(s) -> ${deployPwsh}"
 
-# Shared, shell-agnostic configs the profile reads at runtime. Without these the env
-# vars in tools.ps1 would point back into WSL and reintroduce the dependency.
-$shared = @(
-    'config/ripgrep/.ripgreprc',
-    'config/mise/config.toml',
-    'config/atuin',
-    'config/zsh/references'
-)
-foreach ($rel in $shared) {
-    $src = Join-Path $repoRoot $rel
-    if (-not (Test-Path -LiteralPath $src)) { continue }
-    $dst = Join-Path $deployRoot ($rel -replace '/', '\')
-    $dstParent = Split-Path -Parent $dst
-    if (-not (Test-Path -LiteralPath $dstParent)) { New-Item -ItemType Directory -Path $dstParent -Force | Out-Null }
-    Copy-Item -LiteralPath $src -Destination $dstParent -Recurse -Force
-}
-Write-Ok "shared configs -> ${deployRoot}\config"
-
 # Files copied off a UNC share can carry a Zone.Identifier marking them as downloaded,
 # which would reproduce the "not digitally signed" refusal on local disk too.
 Get-ChildItem -LiteralPath $deployRoot -Recurse -File -ErrorAction SilentlyContinue |
@@ -321,22 +300,8 @@ Get-ChildItem -LiteralPath $deployRoot -Recurse -File -ErrorAction SilentlyConti
 
 # Record where this was deployed from, so `dotsync` can refresh it later.
 Set-Content -LiteralPath (Join-Path $deployRoot '.source') -Value $repoRoot -Encoding UTF8
-
-# Install the toolchains config.toml pins, as install.sh does on the zsh side. The profile
-# never installs (see Get-ToolInitScript), so without this a fresh machine warned
-# "mise WARN missing: …" on every start, with no node on PATH, until `maintain` ran.
-# Same env the profile sets in tools.ps1: the deployed config, and the asdf vim plugin
-# disabled (its list-all is bash and cannot run here). Idempotent: skips what is present.
-Write-Step 'mise toolchains'
-if (Get-Command mise -ErrorAction SilentlyContinue) {
-    $env:MISE_CONFIG_FILE = Join-Path $deployRoot 'config\mise\config.toml'
-    if (-not $env:MISE_DISABLE_TOOLS) { $env:MISE_DISABLE_TOOLS = 'asdf:mise-plugins/mise-vim' }
-    mise install --yes
-    if ($LASTEXITCODE -eq 0) { Write-Ok 'mise tools installed' }
-    else { Write-Warn "mise install exited ${LASTEXITCODE}; re-run 'mise install' to see why" }
-} else {
-    # winget put mise on the persistent PATH, but this session's PATH predates it.
-    Write-Skip "mise not on this session's PATH yet; open a new shell and run 'mise install'"
+if (Get-Command git -CommandType Application -ErrorAction Ignore) {
+    & "$deployPwsh/git-settings.ps1"
 }
 
 Write-Step 'Profile'

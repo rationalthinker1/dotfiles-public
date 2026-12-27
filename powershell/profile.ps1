@@ -398,6 +398,9 @@ if ([IO.File]::Exists($script:MaintainPath)) {
         param(
             [switch] $Install,
             [switch] $NoInstall,
+            [ValidateNotNullOrEmpty()][string[]] $Only,
+            [ValidateNotNullOrEmpty()][string[]] $Skip,
+            [switch] $Plan,
             [switch] $SkipCleanup,
             [switch] $Elevate,
             [switch] $NoElevate,
