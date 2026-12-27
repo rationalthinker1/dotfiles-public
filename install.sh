@@ -1203,6 +1203,24 @@ if [[ "${HOST_OS}" == "wsl" && "${IS_DEVCONTAINER}" != "true" ]]; then
             echo "✓ Windows Terminal configured"
         fi
     fi
+
+    # Alacritty on Windows reads only %APPDATA%\alacritty\alacritty.toml. Copied, not linked:
+    # a link into \\wsl.localhost is unreadable until the distro it should start is running.
+    # %APPDATA% is LOCALAPPDATA's Roaming sibling; skipped where it has been redirected.
+    windows_roaming="${windows_local%/*}/Roaming"
+    if [[ -n "${windows_local}" && -d "${windows_roaming}" ]]; then
+        alacritty_src="${DOTFILES_ROOT}/config/alacritty/alacritty.windows.toml"
+        alacritty_dest="${windows_roaming}/alacritty/alacritty.toml"
+        if cmp -s "${alacritty_src}" "${alacritty_dest}"; then
+            echo "✓ Windows Alacritty config already current"
+        else
+            mkdir -p "${alacritty_dest%/*}"
+            [[ -f "${alacritty_dest}" ]] \
+                && cp "${alacritty_dest}" "${alacritty_dest}.bak.$(date +%s)"
+            cp "${alacritty_src}" "${alacritty_dest}"
+            echo "✓ Windows Alacritty configured"
+        fi
+    fi
 fi
 
 #---------------------------------------------------------------------------------------

@@ -1,0 +1,53 @@
+# Alacritty on native Windows, opening straight into WSL.
+#
+# install.sh COPIES this to %APPDATA%\alacritty\alacritty.toml, the only place Alacritty
+# looks on Windows. Edit it here and re-run install.sh; Alacritty reloads it live.
+# TOML because Alacritty dropped YAML in 0.14.
+
+# TERM is not set here on purpose: Windows variables do not cross into WSL, which picks
+# xterm-256color itself, and that is what tmux.conf's RGB overrides match on.
+# COLORTERM does need to cross for 24-bit colour, and WSLENV is what lets it.
+[env]
+COLORTERM = "truecolor"
+WSLENV = "COLORTERM"
+
+# No -d: opens the default distro, whatever it is called on this machine.
+[terminal.shell]
+program = "wsl.exe"
+args = ["--cd", "~"]
+
+[window]
+startup_mode = "Maximized"
+
+# Size once un-maximized.
+[window.dimensions]
+columns = 100
+lines = 35
+
+# "NFM" is the Nerd Font variant with single-cell icons, which suits Alacritty's strict grid.
+[font.normal]
+family = "JetBrainsMono NFM"
+
+[colors.primary]
+background = "#140B2F"
+foreground = "#E5E5E5"
+
+[colors.normal]
+black = "#01060E"
+red = "#FF7092"
+green = "#00FBAC"
+yellow = "#FFFA6A"
+blue = "#00BFFF"
+magenta = "#DF95FF"
+cyan = "#86CBFE"
+white = "#FFFFFF"
+
+[colors.bright]
+black = "#686868"
+red = "#FF8AA4"
+green = "#21F6BC"
+yellow = "#FFF787"
+blue = "#1BCCFD"
+magenta = "#E6AEFE"
+cyan = "#99D6FC"
+white = "#FFFFFF"
