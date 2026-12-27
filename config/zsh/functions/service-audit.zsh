@@ -1228,9 +1228,14 @@ function sa::audit_storage() {
     local -i checked=0
     local -a df_paths=()
     [[ "${HOST_OS}" == "termux" ]] && df_paths=( "${HOME}" )
+    # Same for any other read-only image (WSL's linux-headers mount). `/` still counts: it is
+    # only read-only after an error.
+    local -a ro_mounts=()
+    [[ -r /proc/mounts ]] && ro_mounts=( ${(f)"$(awk '$2 != "/" && $4 ~ /^ro(,|$)/ { print $2 }' /proc/mounts)"} )
     while IFS= read -r line; do
         fs="${${(z)line}[1]}"; pct="${${(z)line}[5]}"; mount="${${(z)line}[6]}"
         [[ "${fs}" == /dev/* ]] || continue
+        (( ${ro_mounts[(Ie)${mount}]} )) && continue
         [[ "${pct%\%}" == <-> ]] || continue
         (( checked++ ))
         (( ${pct%\%} >= 85 )) && { sa::warn "inodes ${pct} used on ${mount}"; sa::fix "find <path> -xdev -type f | wc -l   # locate the small-file sprawl" }

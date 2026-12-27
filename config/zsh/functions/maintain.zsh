@@ -581,17 +581,22 @@ function maintain::zinit_wipe() {
 # leading _) are left alone: that state is deliberate.
 function maintain::zinit_reinstall() {
     zmodload -F zsh/stat b:zstat
-    local zp zdir link
+    local zp zdir link dest
     local -a target
     for zp in "${@}"; do
         zdir="${ZINIT[PLUGINS_DIR]}/${zp//\//---}"
         # Only ever delete strictly beneath a known PLUGINS_DIR.
         [[ -n "${zp}" && -n "${ZINIT[PLUGINS_DIR]}" && "${zdir}" == "${ZINIT[PLUGINS_DIR]}"/?* ]] || continue
         print -r -- "    ${zp}"
-        # zinit links to the :A-resolved file, so match the resolved dir too.
+        # zinit links to the :A-resolved file, so match the resolved dir too. The link text
+        # itself may be RELATIVE (../plugins/…), so anchor it to the link's directory first;
+        # comparing it raw matched nothing and left _rg dangling through every reinstall.
         for link in "${ZINIT[COMPLETIONS_DIR]}"/_*(N@); do
             zstat -A target -L +link -- "${link}" 2>/dev/null || continue
-            [[ "${target[1]}" == ("${zdir}"|"${zdir:A}")/* ]] && rm -f -- "${link}"
+            dest="${target[1]}"
+            [[ "${dest}" == /* ]] || dest="${link:h:A}/${dest}"
+            dest="${dest:a}"
+            [[ "${dest}" == ("${zdir}"|"${zdir:A}")/* ]] && rm -f -- "${link}"
         done
         [[ -d "${zdir}" ]] && rm -rf -- "${zdir}"
     done
@@ -1316,9 +1321,11 @@ function maintain::run() {
     # nvim-pack-lock.json, which is gitignored: each machine keeps its own pins, so there is
     # nothing to review or commit after this step.
     if (( $+commands[nvim] )) && [[ -r "${XDG_CONFIG_HOME:-${HOME}/.config}/nvim/init.lua" ]]; then
+        # pcall + cquit because an error in a -c command does not stop nvim: it goes on to
+        # qall! and exits 0, so vim.pack's own internal timeout was reported as a success.
         maintain::hdr "Neovim plugins (vim.pack update)"
         maintain::step "Neovim plugins" 20m nvim --headless -i NONE \
-            -c 'lua if not vim.pack then error("vim.pack requires Neovim 0.12+") end; vim.pack.update(nil, { force = true })' \
+            -c 'lua local ok, err = pcall(function() if not vim.pack then error("vim.pack requires Neovim 0.12+") end; vim.pack.update(nil, { force = true }) end); if not ok then io.stderr:write("\nvim.pack update failed: " .. tostring(err) .. "\n"); vim.cmd("cquit 1") end' \
             -c 'qall!' </dev/null
 
         # Mason's LSP servers/DAP adapters and nvim-treesitter's compiled parsers are both
@@ -2063,6 +2070,7 @@ function maintain::run() {
     local -a link_ignore=(
         '*/Singleton*'            # chromium/chrome/brave/edge: lock links → host-pid, dangling by design
         '*/codex/tmp/*'           # codex CLI runtime temp pointers
+        '*/codex/app-server-*/*.sock'  # codex daemon sockets → /tmp, dangling once it stops
         '*/claude/debug/*'        # Claude Code runtime debug pointer
         '*/lock' '*/.parentlock'  # firefox profile locks → ip:pid
     )
@@ -2168,7 +2176,8 @@ apps = int(summary.get("num_esm_apps_updates", 0))
 infra = int(summary.get("num_esm_infra_updates", 0))
 third_party = int(summary.get("num_third_party_packages", 0))
 unknown = int(summary.get("num_unknown_packages", 0))
-reboot = bool(summary.get("reboot_required", False))
+# A string ("yes", "no", "yes-kernel-livepatches-applied"), so bool() is true even for "no".
+reboot = str(summary.get("reboot_required", "no")).lower() == "yes"
 needs_review = standard > 0 or apps > 0 or infra > 0 or unknown > 0 or reboot
 print(f"standard={standard} esm-apps={apps} esm-infra={infra} third-party={third_party} unknown={unknown} reboot={str(reboot).lower()} review={int(needs_review)}")
 ' 2>/dev/null)"
@@ -2338,18 +2347,25 @@ print(f"standard={standard} esm-apps={apps} esm-infra={infra} third-party={third
     # Disk-space report (read-only): show EVERY real filesystem with a ✓/⚠️ (≥90% = warn), then
     # list the biggest consumers under $HOME with the already-installed dust. Pseudo-filesystems
     # (tmpfs/overlay/squashfs) are excluded so containers, RAM disks, and snaps don't add noise.
+    #
+    # Read-only mounts are listed but never warned about: an image (WSL's linux-headers) is
+    # 100% full by design and nothing can fill or free it. `/` is exempt from that, since it
+    # is only read-only after an error. No /proc/mounts (macOS) means no exemptions.
     maintain::hdr "Disk usage"
-    command df -hP "${df_paths[@]}" 2>/dev/null | awk '
+    local ro_mounts=" "
+    [[ -r /proc/mounts ]] && ro_mounts="$(awk '
+        BEGIN { printf " " } $2 != "/" && $4 ~ /^ro(,|$)/ { printf "%s ", $2 }' /proc/mounts)"
+    command df -hP "${df_paths[@]}" 2>/dev/null | awk -v ro="${ro_mounts}" '
         NR>1 && $1 !~ /tmpfs|devtmpfs|overlay|udev|squashfs/ {
-            flag = ($5+0 >= 90) ? "⚠️" : "✓"
+            flag = index(ro, " " $6 " ") ? "ℹ️ read-only" : ($5+0 >= 90) ? "⚠️" : "✓"
             printf "    %s %-20s %4s used, %s free\n", flag, $6, $5, $4
         }'
     # The ⚠️ above is drawn by awk in a subshell, so it can never reach health_warnings by
     # itself. Re-derive the over-threshold set here so a filesystem at 96% shows up in the
     # closing summary instead of only in the scrollback — which is precisely how a remote
     # box in this fleet reached 3.1G free without anyone noticing.
-    local -a df_full=( ${(f)"$(command df -hP "${df_paths[@]}" 2>/dev/null | awk '
-        NR>1 && $1 !~ /tmpfs|devtmpfs|overlay|udev|squashfs/ && $5+0 >= 90 { printf "%s at %s (%s free)\n", $6, $5, $4 }')"} )
+    local -a df_full=( ${(f)"$(command df -hP "${df_paths[@]}" 2>/dev/null | awk -v ro="${ro_mounts}" '
+        NR>1 && $1 !~ /tmpfs|devtmpfs|overlay|udev|squashfs/ && !index(ro, " " $6 " ") && $5+0 >= 90 { printf "%s at %s (%s free)\n", $6, $5, $4 }')"} )
     df_full=( ${df_full:#} )
     local df_line
     for df_line in "${df_full[@]}"; do
