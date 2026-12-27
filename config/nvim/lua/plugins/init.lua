@@ -144,7 +144,6 @@ vim.pack.add({
   gh('evturn/cosmic-barf'),
   gh('micke/vim-hybrid'),
   gh('hzchirs/vim-material'),
-  gh('simonsmith/material.vim'),
   gh('daylerees/colour-schemes'),
   gh('effkay/argonaut.vim'),
   { src = gh('DankNeon/vim'), name = 'dankneon' },

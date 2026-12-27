@@ -1321,11 +1321,12 @@ function maintain::run() {
     # nvim-pack-lock.json, which is gitignored: each machine keeps its own pins, so there is
     # nothing to review or commit after this step.
     if (( $+commands[nvim] )) && [[ -r "${XDG_CONFIG_HOME:-${HOME}/.config}/nvim/init.lua" ]]; then
-        # pcall + cquit because an error in a -c command does not stop nvim: it goes on to
-        # qall! and exits 0, so vim.pack's own internal timeout was reported as a success.
+        # GIT_TERMINAL_PROMPT=0 because GitHub answers for a deleted repo by asking for a
+        # login, and git reads that from the terminal whatever stdin is: one dead plugin hung
+        # the whole update. Now it fails, and the script names it.
         maintain::hdr "Neovim plugins (vim.pack update)"
-        maintain::step "Neovim plugins" 20m nvim --headless -i NONE \
-            -c 'lua local ok, err = pcall(function() if not vim.pack then error("vim.pack requires Neovim 0.12+") end; vim.pack.update(nil, { force = true }) end); if not ok then io.stderr:write("\nvim.pack update failed: " .. tostring(err) .. "\n"); vim.cmd("cquit 1") end' \
+        maintain::step "Neovim plugins" 20m env GIT_TERMINAL_PROMPT=0 nvim --headless -i NONE \
+            -c "luafile ${ZDOTDIR:A:h:h}/scripts/nvim-pack-update.lua" \
             -c 'qall!' </dev/null
 
         # Mason's LSP servers/DAP adapters and nvim-treesitter's compiled parsers are both

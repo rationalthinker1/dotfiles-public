@@ -81,7 +81,6 @@ Plug 'dracula/vim', { 'as': 'dracula' }
 Plug 'evturn/cosmic-barf'
 Plug 'micke/vim-hybrid'
 Plug 'hzchirs/vim-material'
-Plug 'simonsmith/material.vim'
 Plug 'daylerees/colour-schemes', { 'rtp': 'vim/' }
 Plug 'effkay/argonaut.vim'
 Plug 'DankNeon/vim'
