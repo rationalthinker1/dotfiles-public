@@ -401,6 +401,7 @@ declare -A SHARED_LINKS=(
     [config/nvim]="${XDG_CONFIG_HOME:-${HOME}/.config}/nvim"
     [config/broot]="${XDG_CONFIG_HOME:-${HOME}/.config}/broot"
     [config/alacritty]="${XDG_CONFIG_HOME:-${HOME}/.config}/alacritty"
+    [config/wezterm]="${XDG_CONFIG_HOME:-${HOME}/.config}/wezterm"
     [config/tmux]="${XDG_CONFIG_HOME:-${HOME}/.config}/tmux"
     [config/mise/config.toml]="${XDG_CONFIG_HOME:-${HOME}/.config}/mise/config.toml"
     [config/gh/config.yml]="${XDG_CONFIG_HOME:-${HOME}/.config}/gh/config.yml"
@@ -433,7 +434,7 @@ declare -A SHARED_LINKS=(
 # ZSH_LINKS above.
 readonly -a MIGRATED_CONFIG_DIRS=(
     .aws alacritty atuin broot claude fzf gh git kitty mise
-    nvim password-store portop ranger ripgrep sheldon tmux zi zsh
+    nvim password-store portop ranger ripgrep sheldon tmux wezterm zi zsh
 )
 
 declare -A ZSH_LINKS=(
@@ -1219,6 +1220,21 @@ if [[ "${HOST_OS}" == "wsl" && "${IS_DEVCONTAINER}" != "true" ]]; then
                 && cp "${alacritty_dest}" "${alacritty_dest}.bak.$(date +%s)"
             cp "${alacritty_src}" "${alacritty_dest}"
             echo "✓ Windows Alacritty configured"
+        fi
+    fi
+
+    # WezTerm, copied for the same reason. It looks in %USERPROFILE%\.config on Windows too.
+    if [[ -d "${windows_home}" ]]; then
+        wezterm_src="${DOTFILES_ROOT}/config/wezterm/wezterm.lua"
+        wezterm_dest="${windows_home}/.config/wezterm/wezterm.lua"
+        if cmp -s "${wezterm_src}" "${wezterm_dest}"; then
+            echo "✓ Windows WezTerm config already current"
+        else
+            mkdir -p "${wezterm_dest%/*}"
+            [[ -f "${wezterm_dest}" ]] \
+                && cp "${wezterm_dest}" "${wezterm_dest}.bak.$(date +%s)"
+            cp "${wezterm_src}" "${wezterm_dest}"
+            echo "✓ Windows WezTerm configured"
         fi
     fi
 fi
