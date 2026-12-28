@@ -129,6 +129,9 @@ typeset -ga XDG_AUDIT_IGNORE=(
     '.Xauthority' '.ICEauthority' '.gtkrc-2.0' '.dbus' '.gnome'
     # Written by the system or the session, not by a user-configurable tool
     '.motd_shown' '.sudo_as_admin_successful' '.landscape' '.pki' '.nv'
+    '.cloud-locale-test.skip'
+    # Looked up by fixed name: ripgrep/fd ignore rules, MCP servers, bash's preexec shim
+    '.ignore' '.mcp.json' '.bash-preexec.sh'
     # Remote/dev-container runtimes: the host decides the path, not this machine
     '.vscode-server' '.vscode-remote-containers' '.vscode'
     # XDG roots and things already living inside them
@@ -142,7 +145,7 @@ typeset -ga XDG_AUDIT_IGNORE=(
     # CODEX_HOME) and those are in XDG_AUDIT_DECLARED instead; the ones here have none as
     # of this writing. Recheck on a major version bump rather than assuming it is permanent.
     '.claude.json' '.codegraph' '.gemini' '.graft' '.kimi' '.kimi-code'
-    '.ws-devtools' '.supabase' '.unsloth' '.ollama-history'
+    '.ws-devtools' '.supabase' '.unsloth' '.ollama-history' '.trail'
     # Hand-made backups: yours, not a tool's, so not this report's business
     '.aws.bak' '.rustup.bak' '.docker.bak' '.wget-hsts.bak'
 )

@@ -409,11 +409,20 @@ function sa::audit_nginx() {
         (( total == 0 )) && sa::ok "no 5xx in live access logs"
     fi
 
-    # Rotated-file sprawl. 2000 files in one directory is its own growth problem and no
-    # size threshold catches it, because each file is small.
+    # Rotated-file sprawl: no size threshold catches it, because each file is small. Judged
+    # by generations kept PER LOG, never by the directory total: a host with 142 vhost logs
+    # at the stock `rotate 14` holds 2100+ files with rotation working exactly as configured.
     local -a all_logs=( /var/log/nginx/*(N.) )
-    (( ${#all_logs} > 500 )) && {
-        sa::warn "${#all_logs} files in /var/log/nginx — rotation is keeping too many"
+    local -A log_gens=()
+    local lf log_base worst_log=""
+    local -i worst_gens=0
+    for lf in "${all_logs[@]}"; do
+        log_base="${${lf:t}%%.log*}"
+        log_gens[${log_base}]=$(( ${log_gens[${log_base}]:-0} + 1 ))
+        (( ${log_gens[${log_base}]} > worst_gens )) && { worst_gens=${log_gens[${log_base}]}; worst_log="${log_base}" }
+    done
+    (( worst_gens > 31 )) && {
+        sa::warn "${worst_gens} generations of ${worst_log}.log in /var/log/nginx — rotation is keeping too many"
         sa::fix "tune rotate/maxage in /etc/logrotate.d/nginx"
     }
 }
@@ -551,7 +560,9 @@ function sa::audit_phpfpm() {
     # vhosts point at one socket, the packages keep both patched, and nobody notices.
     (( ${#running} > 1 )) && {
         sa::warn "multiple PHP versions active — vhosts may be split across them"
-        sa::fix "grep -rh fastcgi_pass /etc/nginx/sites-enabled/ | sort -u"
+        # -R, not -r: sites-enabled is symlinks, which -r skips. All of /etc/nginx, because
+        # fastcgi_pass usually sits in a shared include rather than in the vhost.
+        sa::fix "grep -Rh fastcgi_pass /etc/nginx/ | sort | uniq -c"
     }
 
     local cli_v

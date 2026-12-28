@@ -1524,7 +1524,17 @@ function maintain::run() {
     # BUN_INSTALL_CACHE_DIR overrides it when set, matching bun's own resolution order.
     if (( $+commands[bun] )); then
         maintain::hdr "Bun (upgrade & cache clear)"
-        maintain::step "bun" 10m bun upgrade
+        # `bun upgrade` asks api.github.com for the latest release. Anonymous calls share 60
+        # per hour per IP, which the zinit and mise phases have usually spent by now, and bun
+        # then fails with a bare "HTTPForbidden". Borrow gh's token when there is one, set for
+        # this one call so it never reaches the npm postinstall scripts that run after it.
+        local gh_token="${GITHUB_TOKEN:-}"
+        [[ -z "${gh_token}" ]] && (( $+commands[gh] )) && gh_token="$(gh auth token 2>/dev/null)"
+        if [[ -n "${gh_token}" ]]; then
+            GITHUB_TOKEN="${gh_token}" maintain::step "bun" 10m bun upgrade
+        else
+            maintain::step "bun" 10m bun upgrade
+        fi
         rm -rf "${BUN_INSTALL_CACHE_DIR:-${BUN_INSTALL:-${HOME}/.bun}/install/cache}"
     fi
     # npm: the global packages, then the caches npm's own `cache clean` structurally cannot
@@ -1616,7 +1626,15 @@ function maintain::run() {
     fi
 
     # PHP ecosystem
-    (( $+commands[composer] )) && { maintain::hdr "Composer globals"; maintain::step "composer" 20m composer global update }
+    # Only where something was ever `composer global require`d: with no global composer.json
+    # the update exits non-zero, which is an absence of globals and not a failed step.
+    if (( $+commands[composer] )); then
+        local composer_home="$(composer config --global home 2>/dev/null)"
+        if [[ -n "${composer_home}" && -f "${composer_home}/composer.json" ]]; then
+            maintain::hdr "Composer globals"
+            maintain::step "composer" 20m composer global update
+        fi
+    fi
 
     # Compiled Languages (Go / Rust)
     (( $+commands[go] ))    && { maintain::hdr "Cleaning Go build cache"; go clean -cache -testcache || failures+=("go cache") }
@@ -2074,6 +2092,7 @@ function maintain::run() {
         '*/codex/app-server-*/*.sock'  # codex daemon sockets → /tmp, dangling once it stops
         '*/claude/debug/*'        # Claude Code runtime debug pointer
         '*/lock' '*/.parentlock'  # firefox profile locks → ip:pid
+        '*/pulse/*-runtime'       # PulseAudio runtime dir → /tmp/pulse-*, gone after a /tmp sweep
     )
     local -a dangling=()
     local -i ignored=0
