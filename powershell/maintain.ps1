@@ -196,6 +196,8 @@ function script:Invoke-MaintainElevatedBatch {
 
     $lines = @(
         "`$ErrorActionPreference = 'Continue'"
+        # The elevated window is a new console, so it starts on the OEM code page again.
+        "[Console]::OutputEncoding = [Text.UTF8Encoding]::new(`$false)"
         "`$results = [ordered]@{}"
         "Write-Host 'Elevated maintenance — this window closes when it finishes.' -ForegroundColor Cyan"
         "try {"
@@ -565,7 +567,13 @@ function script:maintain {
     $started   = Get-Date
     $freeStart = Get-MaintainFreeSpace
 
+    # Steps are piped (see Invoke-MaintainStep), and pwsh decodes a pipe with the console
+    # code page, CP437 by default. mise writes UTF-8, so its bars came out as "Γûê", and
+    # the child install.ps1 turned ▶/✓ into ?/√. Child processes inherit this setting.
+    $previousEncoding = [Console]::OutputEncoding
+
     try {
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
         Write-Host ''
         Write-Host '==================================================' -ForegroundColor Cyan
         Write-Host '          🚀 Starting System Maintenance          ' -ForegroundColor Cyan
@@ -922,6 +930,7 @@ function script:maintain {
         }
 
         Write-Host "`n  Run 'reload' to pick up updated command paths.`n" -ForegroundColor Cyan
+        [Console]::OutputEncoding = $previousEncoding
     }
 
     # Non-zero on any failure, matching the zsh side. $LASTEXITCODE is not settable from a

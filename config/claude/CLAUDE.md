@@ -31,6 +31,24 @@ tail -f /absolute/path/to/its.log
   pick, and give me `tail -F` on that path (`-F` waits for the file to appear).
 - Give it again when the process restarts or writes to a new file.
 
+## Finding my CLI tools (zinit)
+
+**"command not found" does not mean a tool isn't installed.** My shell tools are installed by
+**zinit**, and the Bash tool's non-interactive shell does not load `~/.zshrc`, so zinit's PATH
+additions, shell functions and aliases are all missing there. Before telling me a tool is
+missing or falling back to something else, look for it:
+
+- `~/.local/share/zinit/plugins/<owner>---<repo>/`: one directory per plugin, with the binary
+  often nested in a release folder, e.g. `gh` is
+  `~/.local/share/zinit/plugins/cli---cli/gh_*_linux_amd64/bin/gh`. Find one with
+  `find ~/.local/share/zinit/plugins -maxdepth 4 -type f -name <tool> -perm -u+x`.
+- `~/.local/share/zinit/polaris/bin/`: shims that zinit links (git-extras and the like).
+- Shell **functions and aliases** are defined in `~/.zshrc` and the files it sources. Grep
+  there for the name, or run it through `zsh -ic '<name> …'` so the interactive config loads.
+
+Call the binary by its absolute path (or prepend its directory to `PATH` for that command).
+Don't install a second copy.
+
 ## Editing files
 
 **Small, targeted changes go through the `Edit` tool. Use `Write` only to create new files.

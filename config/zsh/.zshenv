@@ -156,6 +156,9 @@ export KERAS_HOME="${XDG_CONFIG_HOME}/keras"
 # Docker
 export DOCKER_CONFIG="${XDG_CONFIG_HOME}/docker"
 
+# Android (SDK tools' per-user state and signing keys)
+export ANDROID_USER_HOME="${XDG_CONFIG_HOME}/android"
+
 # GNU Parallel
 export PARALLEL_HOME="${XDG_CONFIG_HOME}/parallel"
 

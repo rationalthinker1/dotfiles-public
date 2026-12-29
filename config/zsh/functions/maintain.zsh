@@ -184,6 +184,8 @@ function maintain::path_dupes() {
         python3 pydoc3 python3-config                # mise python shadows python3-minimal
         sg                                           # apt `login` beats ast-grep's stray sg
         install                                      # coreutils; a plugin dir leaks one
+        npm npx                                      # mise's npm tool shadows node's bundled copy
+        jq                                           # mise config (shared with Windows) and zinit
     )
 
     # A mise shim is not a shadow — it is a trampoline INTO the install sitting beside it,
@@ -1530,10 +1532,18 @@ function maintain::run() {
         # this one call so it never reaches the npm postinstall scripts that run after it.
         local gh_token="${GITHUB_TOKEN:-}"
         [[ -z "${gh_token}" ]] && (( $+commands[gh] )) && gh_token="$(gh auth token 2>/dev/null)"
-        if [[ -n "${gh_token}" ]]; then
-            GITHUB_TOKEN="${gh_token}" maintain::step "bun" 10m bun upgrade
+        # An upgrade also runs `bun completions`, which appends a hardcoded source line to
+        # the tracked .zshrc. A throwaway HOME gives it nothing to edit, as in install.sh.
+        local bun_home
+        if bun_home="$(mktemp -d)"; then
+            if [[ -n "${gh_token}" ]]; then
+                GITHUB_TOKEN="${gh_token}" maintain::step "bun" 10m env -u ZDOTDIR HOME="${bun_home}" bun upgrade
+            else
+                maintain::step "bun" 10m env -u ZDOTDIR HOME="${bun_home}" bun upgrade
+            fi
+            rm -rf -- "${bun_home}"
         else
-            maintain::step "bun" 10m bun upgrade
+            failures+=("bun")
         fi
         rm -rf "${BUN_INSTALL_CACHE_DIR:-${BUN_INSTALL:-${HOME}/.bun}/install/cache}"
     fi
@@ -2464,8 +2474,9 @@ print(f"standard={standard} esm-apps={apps} esm-infra={infra} third-party={third
     fi
     if (( ${#failures} )); then
         print -r -- "   ✗ ${#failures} step(s) failed:"
-        local f
-        for f in "${failures[@]}"; do print -r -- "        • ${f}"; done
+        # A fresh name, for the same reason as flagged_id above: `f` is already in scope.
+        local failed_step
+        for failed_step in "${failures[@]}"; do print -r -- "        • ${failed_step}"; done
     elif (( ! ${#health_warnings} )); then
         print -r -- "   ✓ All steps completed successfully."
     fi

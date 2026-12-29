@@ -73,6 +73,7 @@ typeset -gA XDG_AUDIT_DECLARED=(
     OLLAMA_MODELS                 '.ollama'
     NODE_REPL_HISTORY             '.node_repl_history'
     PYTHON_HISTORY                '.python_history'
+    ANDROID_USER_HOME             '.android'
 )
 
 # Relocatable but NOT yet declared here: path → the variable that would move it. Reported
@@ -88,7 +89,6 @@ typeset -gA XDG_AUDIT_AVAILABLE=(
     '.m2'                 'MAVEN_OPTS (-Dmaven.repo.local)'
     '.terraform.d'        'TF_CLI_CONFIG_FILE'
     '.kube'               'KUBECONFIG'
-    '.android'            'ANDROID_USER_HOME'
     '.copilot'            'COPILOT_HOME'
     '.gnome'              '(none — desktop session state)'
 )
@@ -146,6 +146,8 @@ typeset -ga XDG_AUDIT_IGNORE=(
     # of this writing. Recheck on a major version bump rather than assuming it is permanent.
     '.claude.json' '.codegraph' '.gemini' '.graft' '.kimi' '.kimi-code'
     '.ws-devtools' '.supabase' '.unsloth' '.ollama-history' '.trail'
+    '.agents' '.clasprc.json' '.electron-gyp' '.livekit' '.malfrats' '.mitmproxy'
+    '.ws-devtools-run'
     # Hand-made backups: yours, not a tool's, so not this report's business
     '.aws.bak' '.rustup.bak' '.docker.bak' '.wget-hsts.bak'
 )

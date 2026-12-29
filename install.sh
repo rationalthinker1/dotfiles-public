@@ -954,7 +954,8 @@ migrate_to_xdg "${HOME}/go"              "${XDG_DATA_HOME:-${HOME}/.local/share}
 # config/zsh/.zshenv exactly — a variable pointing somewhere the data was never moved to is
 # worse than no variable at all, because the tool then silently starts from empty.
 migrate_to_xdg "${HOME}/.copilot"            "${COPILOT_HOME:-${XDG_CONFIG_HOME}/copilot}"
-migrate_to_xdg "${HOME}/.node_repl_history" "${XDG_STATE_HOME:-${HOME}/.local/state}/node_repl_history"
+migrate_to_xdg "${HOME}/.android"           "${ANDROID_USER_HOME:-${XDG_CONFIG_HOME}/android}"
+migrate_to_xdg "${HOME}/.node_repl_history""${XDG_STATE_HOME:-${HOME}/.local/state}/node_repl_history"
 migrate_to_xdg "${HOME}/.python_history"    "${XDG_STATE_HOME:-${HOME}/.local/state}/python_history"
 xdg_state_home="${XDG_STATE_HOME:-${HOME}/.local/state}"
 (
